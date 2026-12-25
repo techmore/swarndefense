@@ -381,7 +381,11 @@ func _input(event: InputEvent) -> void:
 			KEY_R: world.repair()
 			KEY_J: world.jump()
 			KEY_H: _toggle_help()
-			KEY_ESCAPE: _go_to_menu()
+			KEY_ESCAPE:
+				# Leaving removes this scene, so the key has to be marked first.
+				get_viewport().set_input_as_handled()
+				_go_to_menu()
+				return
 			_: return
 	get_viewport().set_input_as_handled()
 
@@ -562,6 +566,9 @@ func _advice(contacts: int) -> String:
 func _on_message(text: String, color: Color) -> void:
 	var l = _label(_feed, "", color, 12)
 	l.text = text
+	# Stay clear of the build bar.
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	l.custom_minimum_size.x = 245
 	l.add_theme_constant_override("outline_size", 5)
 	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 	var fade = l.create_tween()
@@ -627,9 +634,13 @@ func _on_ended(result: String) -> void:
 	_center(box, heading, 40, RED if result == "lost" else TEAL)
 	if result == "won":
 		_center(box, "THE FLEET IS SAFE", 18, PALE)
-	_center(box, "WAVES SURVIVED %d     SWARM DESTROYED %d" % [world.wave, Campaign.total_kills], 14, AMBER)
+	_center(box, "WAVES SURVIVED %d     SWARM DESTROYED %d" % [Campaign.summary["waves"] if result == "jumped" else world.wave, Campaign.total_kills], 14, AMBER)
 	if result != "jumped":
 		_center(box, "REACHED SYSTEM %d OF %d" % [Campaign.system, Campaign.SYSTEMS_TO_WIN], 14, DIM)
+		if result == "lost" and Campaign.saved:
+			_wide_button(box, "TRY AGAIN FROM THE LAST JUMP", func():
+				if Campaign.load_game():
+					get_tree().reload_current_scene())
 		_wide_button(box, "NEW CAMPAIGN", func():
 			Campaign.start_new()
 			get_tree().reload_current_scene())
@@ -637,25 +648,26 @@ func _on_ended(result: String) -> void:
 		return
 	var names = Campaign.ships.map(func(s): return s["name"])
 	_center(box, "WITH YOU: " + ", ".join(PackedStringArray(names)), 14, TEAL)
-	if names.size() < world.ships.size():
-		_center(box, "%d SHIP(S) LOST OR LEFT BEHIND" % (world.ships.size() - names.size()), 14, RED)
+	if Campaign.summary["ships_lost"] > 0:
+		_center(box, "%d SHIP(S) LOST OR LEFT BEHIND" % Campaign.summary["ships_lost"], 14, RED)
 	if not Campaign.carried.is_empty():
 		var kept = PackedStringArray()
 		for d in Campaign.carried:
 			kept.append("%s RANK %d" % [world.MODULES[d["type"]]["name"], d["rank"]])
 		_center(box, "CARRIED ABOARD: " + ", ".join(kept), 13, AMBER)
 	if not Campaign.industry.is_empty():
-		_center(box, "YOUR FACTORY LINE JUMPS WITH YOU: REFINERY x%d, FACTORY x%d" % [world.count_of("refinery"), world.count_of("factory")], 13, AMBER)
+		_center(box, "YOUR FACTORY LINE JUMPS WITH YOU: REFINERY x%d, FACTORY x%d" % ["refinery", "factory"].map(func(t): return Campaign.industry.filter(func(m): return m["type"] == t).size()), 13, AMBER)
 	_build_skill_tree(box)
 	_center(box, "CHOOSE THE NEXT SYSTEM", 16, Color.WHITE)
 	var row = _row(box)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	for d in Campaign.roll_destinations():
+	for d in Campaign.offers:
 		var b = _button(row, "", "\n\n%s\nSUNLIGHT  %3d%%\nMATERIALS %3d%%\nSWARM     %3d%%" % [d["star"], d["sun"] * 100, d["richness"] * 100, d["threat"] * 100], func(): world.continue_to(d))
 		b.custom_minimum_size = Vector2(230, 150)
 		var star = ModuleIcon.make("star", STAR_COLORS.get(d["star"], AMBER), 34)
 		b.add_child(star)
 		_center_top(star, 34, 12)
+	_wide_button(box, "SAVED: BACK TO THE MENU" if Campaign.saved else "NOT SAVED: BACK TO THE MENU", _go_to_menu)
 
 func _build_skill_tree(parent: Node) -> void:
 	var header = _label(parent, "skill_header", Color.WHITE, 16)
@@ -677,6 +689,7 @@ func _unlock(id: String) -> void:
 		return
 	Campaign.skill_points -= Skills.INFO[id]["cost"]
 	Campaign.skills.append(id)
+	world._save()
 	AudioManager.play("build")
 	_refresh_skills()
 
@@ -696,4 +709,6 @@ func _center(parent: Node, text: String, font_size: int, color: Color) -> void:
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func _wide_button(parent: Node, text: String, action: Callable) -> void:
-	_button(parent, "", text, action).custom_minimum_size = Vector2(300, 42)
+	var b = _button(parent, "", text, action)
+	b.custom_minimum_size = Vector2(400, 42)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER

@@ -31,6 +31,9 @@ swarm overwhelms you. The swarm queen waits in the fifth system: kill her to win
 8. In the last system the queen jams your jump drives. Raise the shield when she
    charges her lance, and clear her brood when she closes her shell.
 
+The campaign is saved at every jump. CONTINUE in the menu picks it up again, and if
+the station falls you can try again from the last jump.
+
 | Control | Action |
 |---|---|
 | Right drag, wheel | Turn and zoom the view |
@@ -57,6 +60,7 @@ godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- ships
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- factory
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- types
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- queen
+godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- save
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- bot decent 3
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- campaign
 ```

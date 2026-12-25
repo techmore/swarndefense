@@ -184,6 +184,11 @@ func _ready() -> void:
 	hud.world = self
 	add_child(hud)
 	randomize()
+	if Campaign.choosing:
+		# A campaign loaded between two systems opens on the jump screen.
+		over = true
+		hud._on_ended("jumped")
+		return
 	message.emit("SYSTEM %d: %s. CHARGE THE FLEET AND JUMP." % [Campaign.system, Campaign.destination["star"]], hud.TEAL)
 
 # ── Setup ───────────────────────────────────────────────
@@ -1325,14 +1330,28 @@ func _finish(result: String) -> void:
 		Campaign.carried = veterans.slice(0, ready_count() + (2 if Campaign.has("berth") else 0)).map(func(m): return {"type": m["type"], "kills": m["kills"], "rank": m["rank"]})
 		if Campaign.system >= Campaign.SYSTEMS_TO_WIN:
 			result = "won"
+			# Only this campaign's own save: an older one is not ours to remove.
+			if Campaign.saved:
+				Campaign.delete_save()
+		else:
+			Campaign.choosing = true
+			Campaign.offers = Campaign.roll_destinations()
+			Campaign.summary = {"waves": wave, "ships_lost": ships.size() - ready_count()}
+			_save()
 	AudioManager.play("explosion" if result == "lost" else "deposit")
 	await get_tree().create_timer(1.6, true, false, true).timeout
 	Engine.time_scale = 1.0
 	ended.emit(result)
 
+func _save() -> void:
+	if not Campaign.save_game():
+		push_warning("The campaign could not be saved.")
+
 func continue_to(destination: Dictionary) -> void:
 	Campaign.system += 1
 	Campaign.destination = destination
+	Campaign.choosing = false
+	_save()
 	get_tree().reload_current_scene()
 
 func _exit_tree() -> void:

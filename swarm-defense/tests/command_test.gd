@@ -2,7 +2,7 @@ extends Node
 
 # Checks the command mode headlessly. Run one group:
 #   Godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- rules
-# Groups: rules, jump, progress, weapons, ships, factory, types, queen.
+# Groups: rules, jump, progress, weapons, ships, factory, types, queen, save.
 # "bot <idle|decent|nofactory> <system>" plays one mission and "campaign <style>"
 # plays all five, to judge balance changes.
 
@@ -13,12 +13,13 @@ var world: Node3D
 var _failures: int = 0
 var _checks: int = 0
 ## A script error ends a group early, so a short count has to fail.
-const EXPECTED_CHECKS := {"rules": 13, "jump": 6, "progress": 14, "weapons": 8, "ships": 10, "factory": 15, "types": 13, "queen": 16}
+const EXPECTED_CHECKS := {"rules": 13, "jump": 6, "progress": 14, "weapons": 8, "ships": 10, "factory": 15, "types": 13, "queen": 16, "save": 19}
 var _result: String = ""
 
 func _ready() -> void:
 	process_mode = PROCESS_MODE_ALWAYS
 	var args = OS.get_cmdline_user_args()
+	Campaign.save_path = "user://test_%d.save" % OS.get_process_id()
 	Campaign.start_new()
 	if args.size() > 2:
 		Campaign.system = int(args[2])
@@ -51,6 +52,7 @@ func _ready() -> void:
 		await call("_test_" + args[0])
 		_check(_checks == EXPECTED_CHECKS[args[0]], "every check ran (%d of %d)" % [_checks, EXPECTED_CHECKS[args[0]]])
 		print("%s: %s" % [args[0], "ALL PASSED" if _failures == 0 else "%d FAILED" % _failures])
+	Campaign.delete_save()
 	get_tree().quit(1 if _failures else 0)
 
 func _open() -> void:
@@ -276,6 +278,67 @@ func _test_factory() -> void:
 	await _seconds(0.5)
 	world = get_tree().current_scene
 	_check(world.count_of("refinery") == 1 and world.modules_of("factory").map(func(m): return m["recipe"]) == recipes, "the whole line jumps along with its recipes")
+
+func _test_save() -> void:
+	_check(Campaign.read_save().is_empty(), "there is no save before the first jump")
+	world.add_module("factory")
+	world.modules_of("factory")[0]["recipe"] = "plates"
+	world.modules_of("turret")[0]["kills"] = 700
+	world.modules_of("turret")[0]["rank"] = 4
+	world.ships[0]["armor"] = 2
+	world.escort_ship(world.ships[0])
+	for i in 2:
+		world.ships[i]["state"] = "ready"
+	world.jump()
+	_check(not Campaign.read_save().is_empty(), "jumping saves at once")
+	await _seconds(2.0)
+	Campaign.skill_points = 3
+	world.hud._unlock("hungry")
+	var before = Campaign._values().duplicate(true)
+	Campaign.start_new()
+	_check(Campaign.system == 1 and Campaign.skills.is_empty() and Campaign.ships.size() == 3, "a new campaign starts clean")
+	_check(not Campaign.saved and not Campaign.read_save().is_empty(), "and leaves the old save until its own first jump")
+	_check(Campaign.load_game() and Campaign._values() == before, "loading restores everything, skills included")
+	_check(typeof(Campaign.carried[0]["rank"]) == TYPE_INT and Campaign.industry[0]["recipe"] == "plates", "ranks and recipes keep their types")
+
+	world.free()
+	await _open()
+	_check(world.over and world.hud._buttons.has("skill_hungry"), "it opens on the jump screen, not in a fight")
+	_check(Campaign.offers == before["offers"], "the systems on offer are not rerolled")
+	world.continue_to(Campaign.offers[2])
+	await _seconds(0.5)
+	world = get_tree().current_scene
+	world.ended.connect(func(r): _result = r)
+	_check(Campaign.system == 2 and not world.over and world.ships.size() == 2, "choosing a system carries on")
+	_check(world.ships[0]["armor"] == 2 and world.modules_of("turret")[0]["rank"] == 4, "armor and veteran weapons come back")
+	var held = Campaign.read_save()
+	_check(held["system"] == 2 and not held["choosing"], "the chosen system is saved too")
+
+	Campaign.materials = 9999
+	world.station["hull"] = 0.1
+	world._strike(world.station, 5)
+	await _seconds(2.5)
+	_check(_result == "lost" and not Campaign.read_save().is_empty(), "losing keeps the last jump")
+	_check(Campaign.load_game() and Campaign.system == 2 and Campaign.materials == held["materials"], "so the system can be tried again")
+
+	var bytes = FileAccess.get_file_as_bytes(Campaign.save_path)
+	for bad in [PackedByteArray(), bytes.slice(0, bytes.size() / 2), "not a save at all".to_utf8_buffer()]:
+		var f = FileAccess.open(Campaign.save_path, FileAccess.WRITE)
+		f.store_buffer(bad)
+		f.close()
+		_check(not Campaign.load_game() and Campaign.system == 2, "a damaged save is ignored (%d bytes)" % bad.size())
+	Campaign.save_game()
+	_check(not Campaign.read_save().is_empty(), "and can be saved over")
+
+	Campaign.system = Campaign.SYSTEMS_TO_WIN
+	world.free()
+	await _open()
+	world.queen_dead = true
+	world.ships[0]["state"] = "ready"
+	world.jump()
+	await _seconds(2.0)
+	_check(_result == "won", "the last system can still be won")
+	_check(Campaign.read_save().is_empty(), "winning clears the save")
 
 func _test_queen() -> void:
 	_check(not world.queen_jams() and not world.queen_is_next(), "there is no queen in the first system")
