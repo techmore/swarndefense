@@ -2,7 +2,7 @@ extends Node
 
 # Checks the command mode headlessly. Run one group:
 #   Godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- rules
-# Groups: rules, jump, progress, weapons, ships, factory, types.
+# Groups: rules, jump, progress, weapons, ships, factory, types, queen.
 # "bot <idle|decent|nofactory> <system>" plays one mission and "campaign <style>"
 # plays all five, to judge balance changes.
 
@@ -13,7 +13,7 @@ var world: Node3D
 var _failures: int = 0
 var _checks: int = 0
 ## A script error ends a group early, so a short count has to fail.
-const EXPECTED_CHECKS := {"rules": 13, "jump": 6, "progress": 14, "weapons": 8, "ships": 10, "factory": 15, "types": 13}
+const EXPECTED_CHECKS := {"rules": 13, "jump": 6, "progress": 14, "weapons": 8, "ships": 10, "factory": 15, "types": 13, "queen": 16}
 var _result: String = ""
 
 func _ready() -> void:
@@ -25,6 +25,16 @@ func _ready() -> void:
 	await get_tree().process_frame
 	await _open()
 	if args[0] == "bot":
+		await _play(args[1])
+	elif args[0] == "finale":
+		# The last system, with what a decent campaign usually arrives with.
+		world.free()
+		Campaign.system = 5
+		Campaign.materials = 150
+		Campaign.skills = ["hungry", "veins", "cells", "overcharge", "optics", "cluster", "fuses"]
+		Campaign.carried = ["turret", "laser", "flak"].map(func(t): return {"type": t, "kills": 1500, "rank": 5})
+		Campaign.industry = [{"type": "refinery", "recipe": ""}, {"type": "factory", "recipe": "missiles"}, {"type": "factory", "recipe": "shells"}, {"type": "factory", "recipe": "plates"}]
+		await _open()
 		await _play(args[1])
 	elif args[0] == "campaign":
 		while _result in ["", "jumped"]:
@@ -121,6 +131,7 @@ func _test_jump() -> void:
 	Campaign.system = Campaign.SYSTEMS_TO_WIN
 	world.ended.connect(func(r): _result = r)
 	world.ships[0]["state"] = "ready"
+	world.queen_dead = true
 	world.jump()
 	await _seconds(2.0)
 	_check(_result == "won", "jumping out of the last system wins")
@@ -266,6 +277,77 @@ func _test_factory() -> void:
 	world = get_tree().current_scene
 	_check(world.count_of("refinery") == 1 and world.modules_of("factory").map(func(m): return m["recipe"]) == recipes, "the whole line jumps along with its recipes")
 
+func _test_queen() -> void:
+	_check(not world.queen_jams() and not world.queen_is_next(), "there is no queen in the first system")
+	Campaign.system = Campaign.SYSTEMS_TO_WIN
+	world.wave = world.QUEEN_WAVE - 1
+	world.modules = world.modules.filter(func(m): return m["type"] not in world.WEAPONS)
+	world.ships[0]["state"] = "ready"
+	world.jump()
+	_check(not world.over, "she jams the jump drives before she even arrives")
+	world.next_wave = 0.01
+	await _seconds(0.2)
+	var queen = world.queen
+	_check(queen != null and world.swarm.enemies_present(), "she comes in place of the third wave")
+	await _seconds(8.0)
+	_check(world.swarm.total() > 200, "she gives birth to swarm (%d)" % world.swarm.total())
+	world.ships[1]["state"] = "charging"
+	var charge = world.ships[1]["charge"]
+	await _seconds(1.0)
+	_check(world.ships[1]["charge"] == charge, "jammed ships draw no power")
+	world.ships[1]["state"] = "idle"
+	var clear = func():
+		for g in world.swarm.groups:
+			g.count = 0
+
+	world._blast(queen.global_position, 1.0)
+	var light = queen.MAX_HP - queen.hp
+	world._blast(queen.global_position, 1.0, world.HEAVY_DAMAGE)
+	_check(light > 0.0 and queen.MAX_HP - queen.hp - light > light * 10.0, "heavy weapons hurt her far more")
+	var before = queen.hp
+	world._pierce(world.station["pos"], (queen.global_position - world.station["pos"]).normalized(), 200.0, 1.0, world.HEAVY_DAMAGE)
+	_check(queen.hp < before, "railguns can hit her")
+
+	queen._brood_timer = 999.0
+	queen._lance_timer = 0.0
+	queen.global_position = world.station["pos"] * 1.9
+	clear.call()
+	world.station["hull"] = 100.0
+	world.station["breach"] = 0.0
+	await _seconds(0.3)
+	_check(queen.lance > 1.5, "the lance gives a warning first")
+	await _seconds(6.0)
+	_check(world.station["hull"] < 80.0, "the lance hits hard without a shield (%d%%)" % world.station["hull"])
+	world.add_module("shield")
+	world.station["hull"] = 100.0
+	world.station["breach"] = 0.0
+	queen._lance_timer = 0.0
+	queen.lance = 0.0
+	world.energy = 150.0
+	world.toggle_shield()
+	await _seconds(3.2)
+	_check(world.station["hull"] == 100.0 and world.shield_on, "the shield blocks it")
+
+	queen.hurt(queen.MAX_HP * 0.35)
+	_check(queen.phase == 2 and queen.shell > 0.0, "at two thirds she closes her shell")
+	before = queen.hp
+	queen.hurt(500.0)
+	_check(queen.hp == before and not queen.targetable(), "nothing hurts her while it is closed")
+	await _seconds(2.5)
+	clear.call()
+	await _seconds(0.3)
+	_check(queen.targetable(), "clearing the brood opens it early")
+	queen.hurt(queen.MAX_HP * 0.35)
+	_check(queen.phase == 3, "at one third she is enraged")
+	queen.shell = 0.0
+	queen.hurt(queen.MAX_HP)
+	_check(world.queen_dead and world.swarm.total() == 0, "her brood dies with her")
+	await _seconds(4.0)
+	world.ships[0]["state"] = "ready"
+	world.jump()
+	await _seconds(2.0)
+	_check(_result == "won", "with her dead, the fleet can jump and win")
+
 func _test_types() -> void:
 	world.next_wave = 9999.0
 	_check(world.wave_mix(1).keys() == ["drifter"], "the first wave is plain")
@@ -407,20 +489,31 @@ func _play(style: String) -> void:
 			log.append("%d%%" % world.station["hull"])
 		if smart:
 			for type in ["rig", "solar", "turret", "flak", "drones", "laser", "railgun", "launcher", "shield", "battery"] if style == "nofactory" else ["rig", "solar", "refinery", "turret", "factory", "flak", "drones", "laser", "railgun", "launcher", "shield", "battery"]:
-				if (world.rigs.size() if type == "rig" else world.count_of(type)) < {"rig": 2, "solar": 4, "launcher": 2, "turret": 3, "shield": 1, "battery": 1, "flak": 1, "drones": 1, "laser": 1, "railgun": 1, "refinery": 1, "factory": 3}[type] and world.materials >= world.MODULES[type]["cost"] + (45 if world.count_of("factory") else 5):
+				if (world.rigs.size() if type == "rig" else world.count_of(type)) < {"rig": 2, "solar": 4, "launcher": 2, "turret": 3, "shield": 1, "battery": 1, "flak": 1, "drones": 1, "laser": 1, "railgun": 1, "refinery": 1, "factory": 3}[type] and world.materials >= world.MODULES[type]["cost"] + (45 if world.count_of("factory") else 5) and not (type == "shield" and style == "noshield"):
 					world.build(type)
 					break
+			if style != "noshield" and Campaign.system == Campaign.SYSTEMS_TO_WIN and world.count_of("shield") == 0 and world.materials >= world.MODULES["shield"]["cost"]:
+				world.build("shield")
 			if world.count_of("factory") == 0 and world.materials >= 60 and world.missiles_stocked < world.missile_cap():
 				world.build_missile()
 			if world.swarm.total() > 0 and world.missiles_stocked > 2 and step % 6 == 0:
 				world.launch_salvo()
 			var near = world.swarm.find_near(world.station["pos"], 9.0) != null
+			# A shield left up drains the batteries, and then the guns stop too.
+			if world.energy < world.energy_cap() * 0.5:
+				near = world.station.get("breach", 0.0) > 15.0 and world.energy > 20.0
+			if world.queen != null and not world.queen_dead:
+				# Save energy for the lance and for sealing breaches.
+				near = world.station.get("breach", 0.0) > 15.0
+				var asleep = style == "sloppy" and (world.queen.lances_blocked + world.queen.lances_landed) % 3 == 1
+				if style != "noshield" and not asleep and world.queen.lance > 0.0 and world.queen.lance < 1.3:
+					near = true
 			if world.count_of("shield") > 0 and near != world.shield_on:
 				world.toggle_shield()
 			for ship in world.ships:
 				if ship["hull"] < 65.0:
 					world.repair_ship(ship)
-				elif world.clock > 25.0 and world.materials > 125:
+				elif world.clock > 25.0 and world.materials > (145 if Campaign.system == Campaign.SYSTEMS_TO_WIN else 125):
 					if ship["escort"] == null:
 						world.escort_ship(ship)
 					else:
@@ -440,6 +533,8 @@ func _play(style: String) -> void:
 		if world.ready_count() == world.ships_left():
 			world.jump()
 	await _seconds(2.0)
+	if world.queen != null:
+		print("QUEEN hp=%d%% phase=%d dead=%s lances blocked=%d landed=%d energy=%d at %ds" % [world.queen.hp / world.queen.MAX_HP * 100, world.queen.phase, world.queen_dead, world.queen.lances_blocked, world.queen.lances_landed, world.energy, world.clock])
 	print("BOT %s system=%d result=%s time=%ds wave=%d ships=%d/3 hull=%d kills=%d smelt=%.1f shells=%d missiles=%d ranks=%s ship-hull=%s armor=%s rigs=%d hull-every-30s=%s" % [style, Campaign.system, _result, world.clock, world.wave, world.ships_left(), world.station["hull"], world.kills, world.smelt_rate, world.shells, world.missiles_stocked, world.defenses().map(func(d): return d["rank"]), world.ships.map(func(s): return int(s["hull"])), world.ships.map(func(s): return s["armor"]), world.rigs.size(), log])
 
 func _seconds(s: float) -> void:

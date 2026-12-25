@@ -29,6 +29,7 @@ var _ship_rows: Array = []
 var _feed: VBoxContainer
 var _speed: float = 1.0
 var _notices: VBoxContainer
+var _queen_box: VBoxContainer
 var _factory_box: PanelContainer
 var _factory_rows: VBoxContainer
 var _factory_lines: Array = []
@@ -416,11 +417,16 @@ func _process(_delta: float) -> void:
 	_labels["orbit"].text = "ORBIT %d  %s" % [roundi(world.station["radius"]), "IN SHADOW" if world.in_shadow(world.station["pos"]) else "SUNLIT"]
 	_bars["energy"].value = world.energy / world.energy_cap()
 	_bars["hull"].value = world.station["hull"] / 100.0
-	_labels["wave"].text = "WAVE %d IN %ds" % [world.wave + 1, ceili(maxf(world.next_wave, 0.0))]
-	_labels["next"].text = "ABOUT %d CONTACTS" % world.wave_size(world.wave + 1)
+	var coming = "QUEEN" if world.queen_is_next() else "WAVE %d" % (world.wave + 1)
+	_labels["wave"].text = "%s IN %ds" % [coming, ceili(maxf(world.next_wave, 0.0))]
+	_labels["next"].text = "SHE JAMS THE JUMP DRIVES" if world.queen_is_next() else "ABOUT %d CONTACTS" % world.wave_size(world.wave + 1)
+	if world.queen != null:
+		_labels["wave"].text = "ALL CLEAR" if world.queen_dead else "THE QUEEN IS HERE"
+		_labels["next"].text = "JUMP WHEN READY" if world.queen_dead else "MISSILES AND RAILGUNS HURT HER MOST"
+	_update_queen_bar()
 	var mix = world.wave_mix(world.wave + 1)
 	for type in world.Swarm.TYPES:
-		_labels["mix_" + type].visible = mix.size() > 1 and mix.get(type, 0) > 0
+		_labels["mix_" + type].visible = mix.size() > 1 and mix.get(type, 0) > 0 and world.queen == null and not world.queen_is_next()
 		_labels["mix_" + type].text = "%5d %-10s > %s" % [mix.get(type, 0), world.Swarm.TYPES[type]["name"], {"dart": "SHIPS", "hunter": "RIGS"}.get(type, "STATION")]
 	_bars["wave"].value = 1.0 - world.next_wave / world.WAVE_GAP
 	for s in [0, 1, 2, 4]:
@@ -446,7 +452,38 @@ func _process(_delta: float) -> void:
 	var ready_ships = world.ready_count()
 	_buttons["jump"].disabled = ready_ships == 0
 	_buttons["jump"].text = "JUMP [J]  %d/%d READY" % [ready_ships, world.ships_left()]
+	if world.queen_jams():
+		_buttons["jump"].disabled = true
+		_buttons["jump"].text = "JAMMED  %d/%d READY" % [ready_ships, world.ships_left()]
 	_labels["advice"].text = _advice(contacts)
+
+func _update_queen_bar() -> void:
+	var queen = world.queen
+	if queen == null:
+		return
+	if _queen_box == null:
+		_queen_box = VBoxContainer.new()
+		_queen_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_root.add_child(_queen_box)
+		_queen_box.anchor_left = 0.5
+		_queen_box.anchor_right = 0.5
+		_queen_box.offset_left = -260
+		_queen_box.offset_right = 260
+		_queen_box.offset_top = 128
+		_label(_queen_box, "queen", RED, 14).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var bar = _bar(_queen_box, "queen", RED, 520)
+		bar.custom_minimum_size.y = 12
+		# Marks where she changes phase.
+		for k in [1, 2]:
+			var mark = ColorRect.new()
+			mark.color = PALE
+			mark.position = Vector2(520.0 * k / 3.0, 0)
+			mark.size = Vector2(2, 12)
+			bar.add_child(mark)
+	_queen_box.visible = not world.queen_dead
+	_labels["queen"].text = "SWARM QUEEN" + ("   SHELL CLOSED %ds" % ceili(queen.shell) if queen.shell > 0.0 else "   LANCE IN %.1fs" % queen.lance if queen.lance > 0.0 else "")
+	_bars["queen"].value = queen.hp / queen.MAX_HP
+	_bars["queen"].modulate = Color(0.9, 1.6, 3.2) if queen.shell > 0.0 else Color.WHITE
 
 func _update_ship_row(row: Dictionary, selected: bool) -> void:
 	var ship = row["ship"]
@@ -477,7 +514,16 @@ func _update_ship_row(row: Dictionary, selected: bool) -> void:
 func _advice(contacts: int) -> String:
 	if get_tree().paused:
 		return "PAUSED: YOU CAN STILL GIVE ORDERS"
-	if world.ready_count() == world.ships_left():
+	if world.queen != null and not world.queen_dead:
+		if world.queen.lance > 0.0 and not world.shield_on:
+			return "THE QUEEN IS CHARGING HER LANCE: SHIELD UP [G]" if world.count_of("shield") > 0 else "THE QUEEN IS CHARGING HER LANCE: BUILD A SHIELD [3]"
+		if world.queen.shell > 0.0:
+			return "HER SHELL IS CLOSED: DESTROY THE BROOD TO OPEN IT"
+	if world.queen_is_next() and world.next_wave < 35.0 and world.energy < world.energy_cap() * 0.6 and world.ships.any(func(s): return s["state"] == "charging"):
+		return "THE QUEEN IS COMING: STOP CHARGING AND SAVE ENERGY"
+	if world.queen_dead and world.ready_count() < world.ships_left():
+		return "THE DRIVES ARE FREE: CHARGE YOUR SHIPS AND JUMP"
+	if world.ready_count() == world.ships_left() and not world.queen_jams():
 		return "ALL SHIPS READY: PRESS J TO JUMP"
 	if contacts > 0 and world.energy < 2.0:
 		return "NO ENERGY: TURRETS ARE OFFLINE. STOP CHARGING A SHIP"
@@ -535,9 +581,9 @@ func announce(text: String, color: Color) -> void:
 		_notices.alignment = BoxContainer.ALIGNMENT_CENTER
 		_root.add_child(_notices)
 		_notices.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-		_notices.offset_top = 135
+		_notices.offset_top = 178
 	var l = _label(_notices, "", color, 18)
-	l.text = "NEW SWARM TYPE   " + text
+	l.text = text
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	l.add_theme_constant_override("outline_size", 8)
@@ -577,8 +623,10 @@ func _on_ended(result: String) -> void:
 	var box = VBoxContainer.new()
 	box.add_theme_constant_override("separation", 14)
 	center.add_child(box)
-	var heading = {"lost": "STATION LOST", "won": "THE FLEET ESCAPED", "jumped": "JUMP COMPLETE"}[result]
+	var heading = {"lost": "STATION LOST", "won": "THE QUEEN IS DEAD", "jumped": "JUMP COMPLETE"}[result]
 	_center(box, heading, 40, RED if result == "lost" else TEAL)
+	if result == "won":
+		_center(box, "THE FLEET IS SAFE", 18, PALE)
 	_center(box, "WAVES SURVIVED %d     SWARM DESTROYED %d" % [world.wave, Campaign.total_kills], 14, AMBER)
 	if result != "jumped":
 		_center(box, "REACHED SYSTEM %d OF %d" % [Campaign.system, Campaign.SYSTEMS_TO_WIN], 14, DIM)

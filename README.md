@@ -9,7 +9,7 @@ Open `swarm-defense/project.godot` in Godot 4.7 and run the project. The main sc
 ## How to play
 
 You command a station in orbit. Charge your three ships and jump away before the
-swarm overwhelms you. Reach and escape the fifth system to win.
+swarm overwhelms you. The swarm queen waits in the fifth system: kill her to win.
 
 1. Build solar arrays for energy and mining rigs for ore. Ships can gather materials too.
 2. Set up a factory line. Refineries turn ore into materials, and factories turn
@@ -28,6 +28,8 @@ swarm overwhelms you. Reach and escape the fifth system to win.
    Armor and escorts stay with a ship between systems.
 7. Spend points in the skill tree, then pick the next system, trading sunlight and
    materials against swarm size.
+8. In the last system the queen jams your jump drives. Raise the shield when she
+   charges her lance, and clear her brood when she closes her shell.
 
 | Control | Action |
 |---|---|
@@ -54,6 +56,7 @@ godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- weapon
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- ships
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- factory
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- types
+godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- queen
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- bot decent 3
 godot --headless --path . --fixed-fps 30 res://tests/command_test.tscn -- campaign
 ```

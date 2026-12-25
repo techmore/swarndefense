@@ -84,6 +84,11 @@ func _draw() -> void:
 			var r = 18.0 + sin(Time.get_ticks_msec() * 0.008) * 4.0
 			draw_arc(at, r, 0, TAU, 32, hud.AMBER, 2.0)
 			draw_arc(at, r * 0.5, 0, TAU, 24, hud.AMBER, 1.0)
+	if world.queen != null and not world.queen_dead:
+		var at = _on_screen(world.queen.global_position)
+		if at != null and not close:
+			_brackets(at, 34.0, hud.RED)
+			draw_string(font, at + Vector2(40, 4), "QUEEN", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, hud.RED)
 	_swarm_tags(font)
 	_warning_arrow(font)
 
@@ -104,7 +109,7 @@ func _swarm_tags(font: Font) -> void:
 
 ## Where the next wave comes from, shown in the last half minute.
 func _warning_arrow(font: Font) -> void:
-	if world.next_wave > 30.0:
+	if world.next_wave > 30.0 or world.queen != null:
 		return
 	var middle = size / 2.0
 	var from = _on_screen(world.next_direction * 100.0)

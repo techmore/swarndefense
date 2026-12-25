@@ -136,6 +136,8 @@ var shield_radius: float = 0.0
 ## Densest regions, most crowded first: {"pos", "count"}, where
 ## tough agents count for more. Refreshed a few times a second.
 var clusters: Array = []
+## The queen, while she is alive.
+var boss: Node3D = null
 
 var _time: float = 0.0
 var _cluster_timer: float = 0.0
@@ -165,8 +167,9 @@ func total() -> int:
 		n += g.count
 	return n
 
+## Pass an origin to have them pour out of one spot instead of arriving from afar.
 ## targets are handed out round robin, so a wave splits between them.
-func spawn_wave(amount: int, direction: Vector3, targets: Array, speed_scale: float, type: String = "drifter") -> void:
+func spawn_wave(amount: int, direction: Vector3, targets: Array, speed_scale: float, type: String = "drifter", origin: Variant = null) -> void:
 	var info = TYPES[type]
 	var side = direction.cross(Vector3.UP).normalized()
 	var made = 0
@@ -183,10 +186,14 @@ func spawn_wave(amount: int, direction: Vector3, targets: Array, speed_scale: fl
 		g.hp.resize(g.count)
 		g.hp.fill(g.tough)
 		var center = direction * (112.0 + randf_range(-10.0, 25.0)) + side * randf_range(-24.0, 24.0) + Vector3.UP * randf_range(-12.0, 12.0)
+		var depth = 20.0
+		if origin != null:
+			center = origin
+			depth = 3.0
 		g.buffer.resize(g.count * 12)
 		for i in g.count:
 			var spread = Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 1.7
-			g.pos.append(center + spread + direction * randf_range(-20.0, 20.0) + side * sin(i * 0.02) * 2.0)
+			g.pos.append(center + spread + direction * randf_range(-depth, depth) + side * sin(i * 0.02) * 2.0)
 			g.vel.append(-direction * g.speed)
 			g.buffer[i * 12] = 1.0
 			g.buffer[i * 12 + 5] = 1.0
@@ -218,6 +225,7 @@ func step(dt: float) -> int:
 			groups.remove_at(i)
 	if groups.is_empty():
 		clusters.clear()
+		_add_boss_cluster()
 		return 0
 	var task = WorkerThreadPool.add_group_task(_step_group, groups.size())
 	WorkerThreadPool.wait_for_group_task_completion(task)
@@ -261,7 +269,20 @@ func find_near(point: Vector3, max_range: float) -> Variant:
 			if d < best_dist:
 				best_dist = d
 				best = g.pos[i]
+	if boss != null and boss.targetable():
+		var out = point - boss.global_position
+		var gap = maxf(out.length() - boss.RADIUS, 0.0)
+		if gap * gap < best_dist:
+			best = boss.global_position + out.normalized() * boss.RADIUS
 	return best
+
+## Guided weapons see the queen as the most important crowd of all.
+func _add_boss_cluster() -> void:
+	if boss != null and boss.targetable():
+		clusters.push_front({"pos": boss.global_position, "count": 300})
+
+func enemies_present() -> bool:
+	return not groups.is_empty() or (boss != null and boss.targetable())
 
 func _find_clusters() -> void:
 	var cells = {}
@@ -280,3 +301,4 @@ func _find_clusters() -> void:
 	clusters.sort_custom(func(a, b): return a["count"] > b["count"])
 	if clusters.size() > 60:
 		clusters.resize(60)
+	_add_boss_cluster()

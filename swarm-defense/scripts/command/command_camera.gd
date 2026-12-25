@@ -41,6 +41,11 @@ func _zoom(factor: float) -> void:
 	elif _goal_distance > 60.0:
 		near_station = false
 
+## Make room for something large to arrive.
+func pull_back() -> void:
+	near_station = false
+	_goal_distance = maxf(_goal_distance, 128.0)
+
 func toggle_focus() -> void:
 	near_station = not near_station
 	_goal_distance = 8.0 if near_station else 95.0

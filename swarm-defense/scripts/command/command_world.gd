@@ -6,6 +6,7 @@ const Campaign = preload("res://scripts/command/campaign.gd")
 const Swarm = preload("res://scripts/command/swarm.gd")
 const Models = preload("res://scripts/command/models.gd")
 const Effects = preload("res://scripts/utils/effects.gd")
+const Queen = preload("res://scripts/command/queen.gd")
 const Hud = preload("res://scripts/command/command_hud.gd")
 const CommandCamera = preload("res://scripts/command/command_camera.gd")
 
@@ -56,6 +57,9 @@ const HEAVY_DAMAGE := 6
 ## to react: the shield seals the station, and leaving to gather saves a ship.
 const MAX_LOSS := 14.0
 const MAX_BREACH := 60.0
+## In the last system the queen comes in place of this wave.
+const QUEEN_WAVE := 3
+const QUEEN_HEAVY := 45.0
 const TYPE_WARNINGS := {
 	"dart": "DARTS: VERY FAST, AND THEY GO FOR YOUR SHIPS",
 	"hunter": "HUNTERS: THEY GO FOR YOUR MINING RIGS",
@@ -142,6 +146,8 @@ var next_wave: float = FIRST_WAVE
 var next_direction: Vector3 = Vector3.RIGHT
 var kills: int = 0
 var over: bool = false
+var queen: Node3D = null
+var queen_dead: bool = false
 
 var _missiles: Array = []
 var _drones: Array = []
@@ -448,6 +454,8 @@ func _process(delta: float) -> void:
 	_update_rewards(dt)
 	_update_waves(dt)
 	_update_swarm(dt)
+	if queen != null:
+		queen.step(dt)
 	_update_weapons(dt)
 	_update_missiles(dt)
 
@@ -495,7 +503,8 @@ func _update_power(dt: float) -> void:
 			message.emit("SHIELD DOWN: OUT OF ENERGY", hud.RED)
 			AudioManager.play("denied")
 	for ship in ships:
-		if ship["state"] != "charging":
+		# Jammed drives take no charge, so they must not drain the guns either.
+		if ship["state"] != "charging" or drives_jammed():
 			continue
 		var amount = minf(minf(CHARGE_RATE * (1.4 if Campaign.has("overcharge") else 1.0) * dt, maxf(energy, 0.0)), charge_needed - ship["charge"])
 		ship["charge"] += amount
@@ -698,6 +707,54 @@ func _pick_direction() -> void:
 	next_direction.y = randf_range(-0.25, 0.25)
 	next_direction = next_direction.normalized()
 
+## True until the queen is dead in the last system. She jams the jump drives.
+func queen_jams() -> bool:
+	return Campaign.system >= Campaign.SYSTEMS_TO_WIN and not queen_dead
+
+## True while she is in the system. Ships keep the charge they have.
+func drives_jammed() -> bool:
+	return queen != null and not queen_dead
+
+func queen_is_next() -> bool:
+	return queen_jams() and queen == null and wave + 1 == QUEEN_WAVE
+
+func _summon_queen() -> void:
+	queen = Queen.new()
+	queen.world = self
+	add_child(queen)
+	queen.global_position = next_direction * 100.0
+	swarm.boss = queen
+	camera.pull_back()
+	hud.announce("THE SWARM QUEEN IS HERE. KILL HER TO FREE THE JUMP DRIVES", hud.RED)
+
+func queen_killed() -> void:
+	queen_dead = true
+	swarm.boss = null
+	hud.announce("THE QUEEN IS DEAD. THE DRIVES ARE FREE: JUMP!", hud.TEAL)
+	# Her brood dies with her.
+	for g in swarm.groups:
+		kills += g.count
+		g.count = 0
+
+func queen_beam(from: Vector3, to: Vector3) -> void:
+	_beam(from, to, Color(4.0, 0.5, 0.4), 0.7, 0.7)
+
+## Damage an area. Heavy weapons hurt the queen far more than light ones.
+func _blast(center: Vector3, radius: float, damage: int = 1, queen_damage: float = 1.0) -> int:
+	if queen != null and queen.global_position.distance_to(center) < radius + queen.RADIUS + 0.1:
+		queen.hurt(QUEEN_HEAVY if damage >= HEAVY_DAMAGE else queen_damage)
+	return swarm.kill_sphere(center, radius, damage)
+
+func _pierce(from: Vector3, dir: Vector3, length: float, radius: float, damage: int) -> int:
+	if queen != null:
+		var along = clampf((queen.global_position - from).dot(dir), 0.0, length)
+		if (from + dir * along).distance_to(queen.global_position) < radius + queen.RADIUS:
+			queen.hurt(QUEEN_HEAVY * 2.0)
+	return swarm.kill_line(from, dir, length, radius, damage)
+
+func breach(target: Dictionary, amount: float) -> void:
+	target["breach"] = minf(target.get("breach", 0.0) + amount, MAX_BREACH)
+
 ## How a wave splits into types. New types arrive one at a time.
 func wave_mix(number: int) -> Dictionary:
 	var level = (Campaign.system - 1) * 2 + number
@@ -717,12 +774,20 @@ func wave_mix(number: int) -> Dictionary:
 	return mix
 
 func _update_waves(dt: float) -> void:
+	if queen != null:
+		# From here on she brings the swarm herself.
+		return
 	var before = next_wave
 	next_wave -= dt
 	if before > 10.0 and next_wave <= 10.0:
-		message.emit("SWARM ARRIVING IN 10 SECONDS", hud.RED)
+		message.emit("THE QUEEN ARRIVES IN 10 SECONDS" if queen_is_next() else "SWARM ARRIVING IN 10 SECONDS", hud.RED)
 		AudioManager.play("alarm")
 	if next_wave > 0.0:
+		return
+	if queen_is_next():
+		wave += 1
+		AudioManager.play("alarm")
+		_summon_queen()
 		return
 	wave += 1
 	next_wave = WAVE_GAP - (Campaign.system - 1) * 5.0
@@ -738,7 +803,7 @@ func _update_waves(dt: float) -> void:
 		swarm.spawn_wave(mix[type], next_direction, targets[type], 1.0 + Campaign.system * 0.05, type)
 		if TYPE_WARNINGS.has(type) and type not in Campaign.met:
 			Campaign.met.append(type)
-			hud.announce(TYPE_WARNINGS[type], Swarm.TYPES[type]["tint"].lightened(0.3))
+			hud.announce("NEW SWARM TYPE   " + TYPE_WARNINGS[type], Swarm.TYPES[type]["tint"].lightened(0.3))
 	message.emit("WAVE %d: %d CONTACTS" % [wave, wave_size(wave)], hud.RED)
 	AudioManager.play("alarm")
 	_pick_direction()
@@ -754,18 +819,18 @@ func _update_swarm(dt: float) -> void:
 	for g in swarm.groups:
 		if g.hits > 0:
 			var bites = g.hits * Swarm.TYPES[g.type]["bite"] * STRIKE_DAMAGE
-			g.target["breach"] = minf(g.target.get("breach", 0.0) + bites, MAX_BREACH)
+			breach(g.target, bites)
 	if shield_on:
 		station["breach"] = 0.0
 	for target in [station] + ships + rigs:
-		var breach = target.get("breach", 0.0)
-		if breach <= 0.0:
+		var open = target.get("breach", 0.0)
+		if open <= 0.0:
 			continue
 		if target.get("state", "") == "away":
 			target["breach"] = 0.0
 			continue
-		var loss = minf(breach, MAX_LOSS * dt)
-		target["breach"] = breach - loss
+		var loss = minf(open, MAX_LOSS * dt)
+		target["breach"] = open - loss
 		_strike(target, loss / STRIKE_DAMAGE)
 
 func _strike(target: Dictionary, hits: float) -> void:
@@ -798,7 +863,7 @@ func _strike(target: Dictionary, hits: float) -> void:
 func _update_weapons(dt: float) -> void:
 	_animate_station(dt)
 	_update_drones(dt)
-	if energy < 1.0 or swarm.groups.is_empty():
+	if energy < 1.0 or not swarm.enemies_present():
 		return
 	var haste = 2.0 if Campaign.has("stand") and station["hull"] < 40.0 else 1.0
 	for w in defenses():
@@ -837,7 +902,7 @@ func _fire_turret(w: Dictionary) -> void:
 
 func _turret_hit(w: Dictionary, from: Vector3, at: Vector3, boost: float = 1.0) -> void:
 	var spot = at + Vector3(randfn(0, 0.3), randfn(0, 0.3), randfn(0, 0.3))
-	credit(w, swarm.kill_sphere(spot, (0.9 + (w["rank"] - 1) * 0.12 + (0.6 if w["rank"] >= 5 else 0.0)) * boost))
+	credit(w, _blast(spot, (0.9 + (w["rank"] - 1) * 0.12 + (0.6 if w["rank"] >= 5 else 0.0)) * boost))
 	_beam(from, spot, Color(3.0, 1.8, 0.7), 0.03, 0.1)
 
 func _fire_flak(w: Dictionary) -> void:
@@ -850,7 +915,7 @@ func _fire_flak(w: Dictionary) -> void:
 		energy -= 1.2
 		_aim(w, hit)
 		var radius = (2.6 + w["rank"] * 0.15 + (1.0 if w["rank"] >= 5 else 0.0)) * (1.4 if Campaign.has("fuses") else 1.0) * _use_shells(2.0)
-		credit(w, swarm.kill_sphere(hit, radius))
+		credit(w, _blast(hit, radius, 1, 9.0))
 		_beam(from, hit, Color(2.4, 1.0, 0.3), 0.04, 0.12)
 		Effects.explosion(self, hit, radius * 0.45)
 	AudioManager.play("cannon", null, -14.0)
@@ -866,7 +931,7 @@ func _fire_laser(w: Dictionary) -> void:
 		energy -= 0.3
 		if beam == 0:
 			_aim(w, hit)
-		credit(w, swarm.kill_sphere(hit, 1.0 + w["rank"] * 0.08 + (0.7 if w["rank"] >= 5 else 0.0)))
+		credit(w, _blast(hit, 1.0 + w["rank"] * 0.08 + (0.7 if w["rank"] >= 5 else 0.0)))
 		_beam(from, hit, Color(0.5, 3.0, 2.0), 0.07, 0.1)
 
 func _fire_railgun(w: Dictionary) -> void:
@@ -883,7 +948,7 @@ func _fire_railgun(w: Dictionary) -> void:
 				w["cool"] = 0.35
 		energy -= 0.0 if Campaign.has("coils") else 6.0
 		_aim(w, c["pos"])
-		credit(w, swarm.kill_line(from, dir, RAIL_RANGE, (1.1 + w["rank"] * 0.08) * (1.6 if w["rank"] >= 3 else 1.0) * _use_shells(4.0), HEAVY_DAMAGE))
+		credit(w, _pierce(from, dir, RAIL_RANGE, (1.1 + w["rank"] * 0.08) * (1.6 if w["rank"] >= 3 else 1.0) * _use_shells(4.0), HEAVY_DAMAGE))
 		_beam(from, from + dir * RAIL_RANGE, Color(1.2, 2.2, 4.0), 0.16, 0.45)
 		AudioManager.play("cannon", null, -4.0)
 		return
@@ -923,7 +988,7 @@ func _update_drones(dt: float) -> void:
 						d["goal"] = threat
 						break
 			if d["goal"] != null and d["goal"].distance_to(d["pos"]) < 3.0:
-				credit(d["bay"], swarm.kill_sphere(d["goal"], 1.1 + rank * 0.1))
+				credit(d["bay"], _blast(d["goal"], 1.1 + rank * 0.1))
 				_beam(d["pos"], d["goal"], Color(0.8, 3.0, 1.4), 0.04, 0.08)
 		var goal = d["goal"]
 		if goal == null:
@@ -947,7 +1012,7 @@ func launch_salvo() -> void:
 		message.emit("NO MISSILES: BUILD MORE WITH MATERIALS", hud.RED)
 		AudioManager.play("denied")
 		return
-	if swarm.groups.is_empty():
+	if not swarm.enemies_present():
 		message.emit("NO TARGET: HOLD FIRE UNTIL THE SWARM ARRIVES", hud.AMBER)
 		AudioManager.play("denied")
 		return
@@ -963,7 +1028,7 @@ func _update_missiles(dt: float) -> void:
 		_launch_timer = 0.18
 		missiles_stocked -= 1
 		_spawn_missile(_launch_queue.pop_front())
-	if paint_target != null and swarm.groups.is_empty():
+	if paint_target != null and not swarm.enemies_present():
 		paint_target = null
 	for i in range(_missiles.size() - 1, -1, -1):
 		var m = _missiles[i]
@@ -1018,12 +1083,12 @@ func _spawn_missile(rack: Dictionary) -> void:
 
 func _detonate(pos: Vector3, rack: Dictionary) -> void:
 	var radius = BLAST_RADIUS + (rack["rank"] - 1) * 0.4 + (1.2 if rack["rank"] >= 3 else 0.0)
-	var killed = swarm.kill_sphere(pos, radius, HEAVY_DAMAGE)
+	var killed = _blast(pos, radius, HEAVY_DAMAGE)
 	Effects.explosion(self, pos, radius * 0.7)
 	if Campaign.has("cluster") or rack["rank"] >= 5:
 		for i in 3:
 			var spot = pos + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * radius * 1.3
-			killed += swarm.kill_sphere(spot, radius * 0.55, HEAVY_DAMAGE)
+			killed += _blast(spot, radius * 0.55, HEAVY_DAMAGE)
 			Effects.explosion(self, spot, radius * 0.4)
 	credit(rack, killed)
 	AudioManager.play("explosion", null, -8.0)
@@ -1042,14 +1107,18 @@ func _draw_lines(dt: float) -> void:
 		_tracers[i]["life"] -= dt
 		if _tracers[i]["life"] <= 0.0:
 			_tracers.remove_at(i)
-	if _tracers.is_empty() and _missiles.is_empty() and _pods.is_empty() and _drones.is_empty() and _parcels.is_empty():
+	if _tracers.is_empty() and _missiles.is_empty() and _pods.is_empty() and _drones.is_empty() and _parcels.is_empty() and (queen == null or queen.lance <= 0.0):
 		return
-	if not _tracers.is_empty() or not _drones.is_empty() or not _parcels.is_empty():
+	var aiming = queen != null and queen.lance > 0.0
+	if aiming or not _tracers.is_empty() or not _drones.is_empty() or not _parcels.is_empty():
 		_tracer_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 		for t in _tracers:
 			_ribbon(t["from"], t["to"], t["width"], Color(t["color"], t["life"] / t["full"]))
 		for d in _drones:
 			_ribbon(d["pos"] - d["vel"].normalized() * 0.3, d["pos"], 0.05, Color(0.4, 1.8, 1.1, 1.0))
+		if aiming:
+			var charge = 1.0 - queen.lance / queen.LANCE_WARNING
+			_ribbon(queen._mouth(), station["pos"], 0.05 + charge * 0.2, Color(2.5, 0.3, 0.2, 0.25 + charge * 0.6))
 		for p in _parcels:
 			_ribbon(_parcel_position(p, p["age"]), _parcel_position(p, p["age"] + 0.05), 0.06, p["color"])
 		_tracer_mesh.surface_end()
@@ -1162,7 +1231,7 @@ func toggle_shield() -> void:
 		AudioManager.play("denied")
 		return
 	if shield_on and Campaign.has("burst"):
-		var killed = swarm.kill_sphere(station["pos"], SHIELD_RADIUS * 2.6, HEAVY_DAMAGE)
+		var killed = _blast(station["pos"], SHIELD_RADIUS * 2.6, HEAVY_DAMAGE)
 		kills += killed
 		Effects.explosion(self, station["pos"], SHIELD_RADIUS * 1.8)
 		AudioManager.play("explosion")
@@ -1224,6 +1293,10 @@ func ships_left() -> int:
 func jump() -> void:
 	if ready_count() == 0 or over:
 		message.emit("NO SHIP IS CHARGED YET", hud.RED)
+		AudioManager.play("denied")
+		return
+	if queen_jams():
+		message.emit("THE QUEEN IS JAMMING THE JUMP DRIVES", hud.RED)
 		AudioManager.play("denied")
 		return
 	for ship in ships:

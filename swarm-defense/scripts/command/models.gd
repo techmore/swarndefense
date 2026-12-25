@@ -311,6 +311,51 @@ static func rig() -> Node3D:
 	_tube(n, 0.04, 0.6, Vector3(0, 1.35, 0), _dark)
 	return n
 
+## The queen faces -Z. Metadata "joints" lists every arm segment to animate,
+## and "skin" is the material that shows her mood.
+static func queen() -> Node3D:
+	_setup()
+	var n = Node3D.new()
+	var skin = ShaderMaterial.new()
+	skin.shader = load("res://scripts/shaders/queen.gdshader")
+	var eye = _light(Color(2.2, 1.2, 0.3))
+	# Head, chest and a long swollen abdomen.
+	for part in [[1.25, Vector3(0, 0.1, -2.6), Vector3(1.0, 0.75, 1.2)], [1.8, Vector3.ZERO, Vector3(1.0, 0.85, 1.15)], [2.3, Vector3(0, 0.2, 3.4), Vector3(1.0, 0.95, 1.5)], [1.2, Vector3(0, 0.4, 6.9), Vector3(0.9, 0.9, 1.6)]]:
+		_ball(n, part[0], part[1], skin)
+		n.get_child(-1).scale = part[2]
+	for x in [-1.0, 1.0]:
+		for k in 3:
+			_ball(n, 0.2 - k * 0.04, Vector3(x * (0.45 + k * 0.25), 0.55 - k * 0.12, -3.75 + k * 0.28), eye)
+		# Mandibles.
+		_cone(n, 0.28, 0.02, 1.9, Vector3(x * 0.75, -0.4, -4.3), skin)
+		n.get_child(-1).rotation = Vector3(-PI / 2.0, x * -0.35, 0)
+	# A crown of spines, and egg sacs glowing along the abdomen.
+	for k in 9:
+		var a = (k - 4) * 0.34
+		_cone(n, 0.2, 0.0, 2.6 - absf(k - 4) * 0.25, Vector3(sin(a) * 1.5, cos(a) * 1.5 + 0.4, -1.4), skin)
+		n.get_child(-1).rotation = Vector3(0.55, 0, -a)
+	for k in 14:
+		var a = k * 2.4
+		_ball(n, 0.38, Vector3(cos(a) * 2.1, 0.2 + sin(a) * 2.0, 1.9 + k * 0.27), _light(Color(1.0, 0.22, 0.1)))
+	var joints = []
+	for arm in 8:
+		var side = -1.0 if arm % 2 else 1.0
+		var parent: Node3D = Node3D.new()
+		parent.position = Vector3(side * 1.3, -0.5, -1.2 + (arm / 2) * 0.9)
+		parent.rotation = Vector3(0.5, side * -(1.0 + (arm / 2) * 0.35), 0)
+		n.add_child(parent)
+		for depth in 6:
+			var joint = Node3D.new()
+			joint.position.z = 0.0 if depth == 0 else -0.95
+			parent.add_child(joint)
+			_cone(joint, 0.26 - depth * 0.038, 0.22 - depth * 0.038, 1.0, Vector3(0, 0, -0.48), skin)
+			joint.get_child(-1).rotation.x = -PI / 2.0
+			joints.append({"node": joint, "arm": arm, "depth": depth})
+			parent = joint
+	n.set_meta("joints", joints)
+	n.set_meta("skin", skin)
+	return n
+
 static func ark(variant: int) -> Node3D:
 	_setup()
 	var n = Node3D.new()
