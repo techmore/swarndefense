@@ -9,12 +9,11 @@ func _ready() -> void:
 
 func play_intro() -> void:
 	show()
-	bg.modulate = Color.BLACK
+	bg.modulate = Color.WHITE
 	text_label.text = ""
-	subtitle.text = ""
 
 	var tw = create_tween().set_trans(Tween.TRANS_CUBIC)
-	tw.tween_property(bg, "modulate", Color(0, 0, 0, 0.7), 1.5)
+	tw.tween_property(bg, "modulate", Color(1, 1, 1, 0.35), 1.5)
 	await tw.finished
 
 	await _flash_text("SWARM DETECTED", 2.5)
@@ -42,7 +41,7 @@ func play_outro() -> void:
 	tw.set_parallel(true)
 	tw.tween_property(text_label, "modulate", Color(1, 1, 1, 0), 0.8)
 	tw.tween_property(subtitle, "modulate", Color(1, 1, 1, 0), 0.8)
-	tw.tween_property(bg, "modulate", Color(0, 0, 0, 0), 1.2)
+	tw.tween_property(bg, "modulate", Color(1, 1, 1, 0), 1.2)
 	await tw.finished
 	hide()
 
@@ -59,4 +58,4 @@ func subtitle_text(text: String) -> void:
 	subtitle.modulate.a = 1.0
 
 func _wait(sec: float) -> void:
-	await get_tree().create_timer(sec).timeout
+	await get_tree().create_timer(sec, false).timeout

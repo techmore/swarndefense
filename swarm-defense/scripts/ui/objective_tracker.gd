@@ -10,10 +10,9 @@ func _ready() -> void:
 	hide()
 
 func set_objectives(objs: Array[Dictionary]) -> void:
-	for c in container.get_children():
-		c.queue_free()
 	objectives = objs
 	all_complete = false
+	show()
 
 	for o in objectives:
 		var hbox = HBoxContainer.new()
@@ -48,7 +47,7 @@ func _progress_str(o: Dictionary) -> String:
 func update_objective(key: String, amount: int = 1) -> void:
 	for o in objectives:
 		if o.key == key and not o.get("done", false):
-			o.current = o.get("current", 0) + amount
+			o.current = mini(o.get("current", 0) + amount, o.needed)
 			if o.has("_progress_label"):
 				o._progress_label.text = " %s" % _progress_str(o)
 			if o.current >= o.needed:
@@ -62,5 +61,7 @@ func _check_all() -> void:
 	for o in objectives:
 		if not o.get("done", false):
 			return
+	if all_complete:
+		return
 	all_complete = true
 	all_objectives_complete.emit()

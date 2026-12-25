@@ -5,10 +5,12 @@ func _ready() -> void:
 	building_name = "V1 Station"
 	resource_costs = {"metal": 500, "crystal": 200}
 	power_consumption = 0.0
-	power_generation = 0.0
+	power_generation = 20.0
 	max_health = 800.0
 	snap_offset = 8.0
 	super._ready()
+	if not is_ghost:
+		add_to_group("stations")
 	build_mesh()
 	add_collision()
 
@@ -44,7 +46,7 @@ func build_mesh() -> void:
 		var beam_mi = MeshInstance3D.new()
 		beam_mi.mesh = beam
 		beam_mi.position = Vector3(cos(a) * 1.8, 0.5, sin(a) * 1.8)
-		beam_mi.look_at(Vector3.ZERO, Vector3.UP)
+		beam_mi.rotation.y = PI / 2.0 - a
 		add_child(beam_mi)
 
 	var glow_mat = StandardMaterial3D.new()

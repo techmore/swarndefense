@@ -1,22 +1,59 @@
 extends CharacterBody3D
 
-@export var thrust_force: float = 60.0
-@export var boost_multiplier: float = 3.0
-@export var max_speed: float = 150.0
-@export var max_boost_speed: float = 350.0
+const Effects = preload("res://scripts/utils/effects.gd")
+
+## Chase camera position relative to the camera pivot.
+const CHASE_OFFSET := Vector3(0, 3.0, 12.0)
+const MOUSE_SENSITIVITY := 0.0025
+const MINING_INTERVAL := 0.25
+const CANNON_RANGE := 220.0
+## Shots bend toward an enemy this close to the crosshair, in radians.
+const AIM_ASSIST := 0.05
+const PlayerBolt = preload("res://scripts/ships/player_bolt.gd")
+const ROLL_LIMIT := 0.6
+const SHIELD_REGEN_DELAY := 4.0
+const DEPOSIT_RANGE := 60.0
+
+signal hull_destroyed()
+signal damaged()
+signal shot_landed(killed: bool)
+signal cargo_unloaded(amount: int)
+
+@export var max_speed: float = 55.0
+@export var max_boost_speed: float = 140.0
+## How quickly the ship reaches the speed you ask for, and how quickly it stops.
+@export var acceleration: float = 3.5
+@export var braking: float = 4.5
 @export var boost_drain: float = 12.0
 @export var boost_regen: float = 6.0
-@export var linear_drag: float = 0.4
-@export var angular_drag: float = 4.0
 @export var mining_range: float = 80.0
 @export var mining_rate: int = 5
 @export var cargo_capacity: int = 500
+@export var max_hull: float = 100.0
+@export var max_shield: float = 50.0
+@export var shield_regen: float = 8.0
+@export var cannon_damage: float = 12.0
+@export var cannon_interval: float = 0.11
+@export var respawn_time: float = 4.0
 
 var _velocity: Vector3 = Vector3.ZERO
-var _angular_velocity: Vector3 = Vector3.ZERO
 var _boost: float = 100.0
 var _is_boosting: bool = false
 var _mouse_captured: bool = false
+## True for the third-person view, false for the free overview camera.
+var _piloting: bool = false
+var _hull: float = 100.0
+var _shield: float = 50.0
+var _since_hit: float = 100.0
+var _respawn_timer: float = 0.0
+var _mining_timer: float = 0.0
+var _asteroid_field = null
+var _cannon_timer: float = 0.0
+var _cannon_side: float = 1.0
+var _turn_rate: float = 0.0
+var _shake: float = 0.0
+var _tilt: Node3D = null
+var _unload_timer: float = 0.0
 var _throttle: float = 0.0
 var _lateral_intensity: float = 0.0
 var _cargo: Dictionary = {"metal": 0, "crystal": 0}
@@ -28,7 +65,6 @@ var _building_manager = null
 var _intro_locked: bool = false
 
 @onready var camera_pivot: Node3D = $CameraPivot
-@onready var spring_arm: SpringArm3D = $CameraPivot/SpringArm3D
 var _ship_mesh: Node3D = null
 @onready var thruster_main: GPUParticles3D = $ThrusterMain
 @onready var thruster_left: GPUParticles3D = $ThrusterLeft
@@ -36,20 +72,37 @@ var _ship_mesh: Node3D = null
 @onready var headlight: OmniLight3D = $Headlight
 @onready var engine_accent_l: MeshInstance3D = $EngineAccentLeft
 @onready var engine_accent_r: MeshInstance3D = $EngineAccentRight
-@onready var mining_ray: RayCast3D = $MiningRay
 @onready var mining_beam: MeshInstance3D = $MiningBeam
 
 func _ready() -> void:
 	add_to_group("player_ship")
+	_hull = max_hull
+	_shield = max_shield
 	_setup_thrusters()
-	mining_beam.visible = false
-	mining_ray.collide_with_areas = true
-	_building_manager = get_tree().current_scene.find_child("Buildings", true, false)
-	_build_menu = get_tree().current_scene.find_child("BuildMenu", true, false)
+	_setup_beam()
 	_load_ship_model()
-	if _build_menu:
-		_build_menu.building_selected.connect(_on_building_selected)
-		_build_menu.menu_closed.connect(_on_build_menu_closed)
+	_tilt = Node3D.new()
+	camera_pivot.add_child(_tilt)
+	# Everything visible pitches with the view, so the nose points where you aim.
+	for part in [thruster_main, thruster_left, thruster_right, headlight, engine_accent_l, engine_accent_r, _ship_mesh]:
+		if part:
+			part.reparent(_tilt)
+
+## The world hands these over, so the ship does not depend on setup order.
+func connect_to_world(building_manager: Node, build_menu: Node, asteroid_field: Node) -> void:
+	_building_manager = building_manager
+	_build_menu = build_menu
+	_asteroid_field = asteroid_field
+	_build_menu.building_selected.connect(_on_building_selected)
+	_build_menu.menu_closed.connect(_on_build_menu_closed)
+
+func _setup_beam() -> void:
+	var mesh = BoxMesh.new()
+	var mat = Effects.glow_material(Color(1.0, 0.65, 0.25), 4.0)
+	mesh.material = mat
+	mining_beam.mesh = mesh
+	mining_beam.top_level = true
+	mining_beam.visible = false
 
 func _setup_thrusters() -> void:
 	for t in [thruster_main, thruster_left, thruster_right]:
@@ -65,7 +118,10 @@ func _setup_thrusters() -> void:
 		mat.scale_max = 0.3
 		mat.lifetime_randomness = 0.4
 		mat.color = Color(0.3, 0.7, 1.0, 0.6)
-		mat.color_ramp = _make_flame_gradient()
+		var ramp = GradientTexture1D.new()
+		ramp.gradient = _make_flame_gradient()
+		mat.color_ramp = ramp
+		t.draw_pass_1 = Effects.particle_mesh(1.6)
 		t.process_material = mat
 		t.emitting = true
 
@@ -81,38 +137,50 @@ func _make_flame_gradient() -> Gradient:
 	return g
 
 func _input(event: InputEvent) -> void:
-	if _intro_locked:
+	if _intro_locked or not is_alive():
 		return
 	if _build_menu and _build_menu.menu_active:
+		return
+
+	if event is InputEventMouseMotion and _mouse_captured:
+		rotation.y -= event.relative.x * MOUSE_SENSITIVITY
+		_turn_rate = clampf(_turn_rate + event.relative.x * 0.004, -1.0, 1.0)
+		camera_pivot.rotation.x = clampf(camera_pivot.rotation.x - event.relative.y * MOUSE_SENSITIVITY, -PI * 0.45, PI * 0.45)
 		return
 
 	if _build_mode:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			_confirm_build()
-			return
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+		elif event.is_action_pressed("build_menu") or event.is_action_pressed("ui_cancel") \
+				or (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed):
 			_cancel_build()
-			return
-		if event.is_action_pressed("build_menu"):
-			_cancel_build()
-			return
 		return
 
 	if event.is_action_pressed("build_menu"):
 		if _build_menu:
+			set_mouse_captured(false)
 			_build_menu.show_menu()
 		return
+	if event.is_action_pressed("ui_cancel") and _piloting:
+		set_piloting(false)
 
+## Unhandled, so that clicking a HUD button does not also grab the mouse.
+func _unhandled_input(event: InputEvent) -> void:
+	if _intro_locked or _piloting or not is_alive():
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		if not _mouse_captured:
-			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
-			_mouse_captured = true
-	if event.is_action_pressed("pause") or (event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed):
-		if _mouse_captured:
-			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-			_mouse_captured = false
-	if event.is_action_pressed("interact"):
-		_deposit_cargo()
+		set_piloting(true)
+
+func set_piloting(on: bool) -> void:
+	_piloting = on
+	set_mouse_captured(on)
+
+func is_piloting() -> bool:
+	return _piloting
+
+func set_mouse_captured(on: bool) -> void:
+	_mouse_captured = on
+	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if on else Input.MOUSE_MODE_VISIBLE)
 
 func _on_building_selected(building_type: Dictionary) -> void:
 	if not _building_manager:
@@ -120,143 +188,176 @@ func _on_building_selected(building_type: Dictionary) -> void:
 	var scene = load(building_type["scene"]) as PackedScene
 	if not scene:
 		return
-	if _mouse_captured:
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-		_mouse_captured = false
 	_build_mode = true
 	_building_manager.enter_build_mode(scene)
 
 func _on_build_menu_closed() -> void:
-	pass
+	if is_alive():
+		set_piloting(true)
 
 func _confirm_build() -> void:
-	if _building_manager and _building_manager.is_in_build_mode():
-		_building_manager.confirm_placement()
+	if _building_manager and _building_manager.confirm_placement():
 		_build_mode = false
+		AudioManager.play("build")
+	else:
+		AudioManager.play("denied")
 
 func _cancel_build() -> void:
 	if _building_manager and _building_manager.is_in_build_mode():
 		_building_manager.exit_build_mode()
 	_build_mode = false
 
+func is_building() -> bool:
+	return _build_mode
+
 func _physics_process(delta: float) -> void:
+	if not is_alive():
+		_respawn_timer -= delta
+		if _respawn_timer <= 0.0:
+			_respawn()
+		return
+
+	_since_hit += delta
+	if _since_hit >= SHIELD_REGEN_DELAY:
+		_shield = minf(_shield + shield_regen * delta, max_shield)
+
 	_handle_input(delta)
 	_apply_movement(delta)
 	_update_mining(delta)
-	_update_thrusters(delta)
-	_update_camera(delta)
-
-	if _build_mode and _building_manager and _building_manager.is_in_build_mode():
-		_update_ghost_preview()
-
-func _handle_input(delta: float) -> void:
-	if _intro_locked:
-		return
-	var input = InputHandler.get_movement_vector()
-	var boost = Input.is_action_pressed("boost")
-
-	_is_boosting = boost and _boost > 0.0
-	_throttle = -input.z
-	_lateral_intensity = Vector2(input.x, input.y).length()
+	_update_thrusters()
+	_update_tilt(delta)
+	_auto_unload(delta)
+	_cannon_timer = maxf(_cannon_timer - delta, 0.0)
+	_shake = move_toward(_shake, 0.0, delta * 2.0)
 
 	if _build_mode:
-		return
+		_building_manager.update_ghost(get_view_transform().origin, get_aim_direction())
 
-	if input.length() > 0.0:
-		var world_input = global_transform.basis * input
-		var force_mult = (boost_multiplier if _is_boosting else 1.0)
-		_velocity += world_input * thrust_force * force_mult * delta
+func _handle_input(delta: float) -> void:
+	_throttle = 0.0
+	_lateral_intensity = 0.0
+	_is_boosting = false
+	var wanted = Vector3.ZERO
+	# In the overview, the movement keys pan the camera instead.
+	if not _intro_locked and _piloting and _mouse_captured:
+		var input = InputHandler.get_movement_vector()
+		_is_boosting = Input.is_action_pressed("boost") and _boost > 0.0 and input != Vector3.ZERO
+		_throttle = -input.z
+		_lateral_intensity = Vector2(input.x, input.y).length()
+		wanted = camera_pivot.global_basis * input * (max_boost_speed if _is_boosting else max_speed)
 
-	if _mouse_captured:
-		var mouse = Input.get_last_mouse_velocity()
-		_angular_velocity.y -= mouse.x * 0.002
-		_angular_velocity.x -= mouse.y * 0.002
-	_angular_velocity.x = clamp(_angular_velocity.x, -PI, PI)
+	# Steer toward the wanted velocity instead of piling up thrust: letting go of
+	# the keys stops the ship, and turning turns the direction of travel too.
+	var response = acceleration if wanted != Vector3.ZERO else braking
+	_velocity = _velocity.lerp(wanted, 1.0 - exp(-response * delta))
 
 func _apply_movement(delta: float) -> void:
-	var current_max = max_boost_speed if _is_boosting else max_speed
-	if _velocity.length() > current_max:
-		_velocity = _velocity.normalized() * current_max
-
-	var drag_force = _velocity * linear_drag * delta
-	_velocity -= drag_force
-
 	velocity = _velocity
 	move_and_slide()
-
-	rotation.y += _angular_velocity.y * delta
-	camera_pivot.rotation.x += _angular_velocity.x * delta
-	camera_pivot.rotation.x = clamp(camera_pivot.rotation.x, -PI * 0.35, PI * 0.35)
-
-	_angular_velocity *= max(0.0, 1.0 - angular_drag * delta)
+	for planet in get_tree().get_nodes_in_group("planets"):
+		var away = global_position - planet.global_position
+		var surface = planet.body_radius * 1.1
+		if away.length() < surface:
+			global_position = planet.global_position + away.normalized() * surface
 
 	if _is_boosting:
 		_boost = max(_boost - boost_drain * delta, 0.0)
 	else:
 		_boost = min(_boost + boost_regen * delta, 100.0)
 
+## Bank into turns and lean with the thrust, so the ship feels like it has weight.
+func _update_tilt(delta: float) -> void:
+	_turn_rate = lerpf(_turn_rate, 0.0, 1.0 - exp(-6.0 * delta))
+	var local_velocity = camera_pivot.global_basis.inverse() * _velocity / max_speed
+	var roll = clampf(-_turn_rate - local_velocity.x * 0.35, -1.0, 1.0) * ROLL_LIMIT
+	var wanted = Vector3(clampf(local_velocity.y * 0.2, -0.25, 0.25), -_turn_rate * 0.25, roll)
+	_tilt.rotation = _tilt.rotation.lerp(wanted, 1.0 - exp(-9.0 * delta))
+
+## Where the chase camera sits. Aiming uses this too, so whatever is under the
+## crosshair is what gets hit.
+func get_view_transform() -> Transform3D:
+	return camera_pivot.global_transform.orthonormalized().translated_local(CHASE_OFFSET)
+
+func get_aim_direction() -> Vector3:
+	return -camera_pivot.global_basis.z.normalized()
+
 func _update_mining(delta: float) -> void:
-	if _build_mode:
-		mining_beam.visible = false
-		_mining_active = false
-		return
+	_mining_active = false
+	mining_beam.visible = false
+	if not _build_mode and _mouse_captured and Input.is_action_pressed("primary_fire"):
+		fire(delta)
+	else:
+		_mining_timer = 0.0
+	AudioManager.set_loop("beam", 0.35 if _mining_active else 0.0)
 
-	var firing = Input.is_action_pressed("primary_fire")
+## One trigger for both tools: mine a rock under the crosshair, otherwise shoot.
+func fire(delta: float) -> void:
+	var origin = get_view_transform().origin
+	var dir = get_aim_direction()
+	var target = find_aim_target()
+	var rock = {}
+	if not target and _asteroid_field:
+		rock = _asteroid_field.raycast(origin, dir, mining_range + CHASE_OFFSET.length())
+	if rock:
+		_mine(rock["position"], delta)
+	elif _cannon_timer <= 0.0:
+		_fire_cannon(origin + dir * CANNON_RANGE, target)
 
-	if not firing or not _mouse_captured:
-		mining_beam.visible = false
-		_mining_active = false
-		return
-
-	mining_ray.target_position = Vector3(0, 0, -mining_range)
-	mining_ray.force_raycast_update()
-
-	if not mining_ray.is_colliding():
-		mining_beam.visible = false
-		_mining_active = false
-		return
-
-	var hit = mining_ray.get_collision_point()
-	var collider = mining_ray.get_collider()
-
-	if not collider:
-		mining_beam.visible = false
-		_mining_active = false
-		return
-
-	var swarm = collider
-	if swarm and not swarm.is_in_group("swarm") and swarm.get_parent() and swarm.get_parent().is_in_group("swarm"):
-		swarm = swarm.get_parent()
-	if swarm and swarm.is_in_group("swarm"):
-		swarm.take_damage(15.0 * delta * 10.0, self)
-		_mining_active = true
-		_mining_hit = hit
-		_update_beam_visual(hit)
-		return
-
-	if collider.name != "AsteroidField":
-		mining_beam.visible = false
-		_mining_active = false
-		return
-
+func _mine(point: Vector3, delta: float) -> void:
 	_mining_active = true
-	_mining_hit = hit
-	_update_beam_visual(hit)
-
-	if collider and collider.has_method("mine_asteroid"):
-		var collected = collider.mine_asteroid(hit, mining_rate)
-		if collected:
-			_add_to_cargo(collected)
-
-func _update_beam_visual(hit: Vector3) -> void:
-	var local_hit = global_transform.basis.inverse() * (hit - global_position)
-	var mid = local_hit * 0.5
-	var dist = local_hit.length()
-
-	mining_beam.position = Vector3(0, 0, -dist * 0.5)
-	mining_beam.scale = Vector3(1, 1, dist)
-	mining_beam.look_at(local_hit, Vector3.UP)
+	_mining_hit = point
+	Effects.span(mining_beam, global_position, point, 0.22 + 0.06 * sin(Time.get_ticks_msec() * 0.04))
 	mining_beam.visible = true
+	_mining_timer += delta
+	if _mining_timer >= MINING_INTERVAL:
+		_mining_timer -= MINING_INTERVAL
+		Effects.sparks(get_parent(), point, Color(1.0, 0.7, 0.35))
+		_add_to_cargo(_asteroid_field.mine_asteroid(point, mini(mining_rate, cargo_capacity - get_cargo_total())))
+
+func _fire_cannon(aim_point: Vector3, target: Node3D) -> void:
+	_cannon_timer = cannon_interval
+	_cannon_side = -_cannon_side
+	var muzzle = global_position + camera_pivot.global_basis * Vector3(_cannon_side * 1.1, 0.0, -1.5)
+	if target:
+		var travel = muzzle.distance_to(target.global_position) / PlayerBolt.SPEED
+		aim_point = target.global_position + target.velocity * travel
+	var bolt = PlayerBolt.new()
+	bolt.damage = cannon_damage
+	bolt.hit_enemy.connect(_on_bolt_hit)
+	get_parent().add_child(bolt)
+	bolt.launch(muzzle, (aim_point - muzzle).normalized())
+	AudioManager.play("cannon", null, -8.0)
+
+func _on_bolt_hit(killed: bool) -> void:
+	AudioManager.play("hit", null, -6.0)
+	shot_landed.emit(killed)
+
+## The enemy the cannon would go for: the one closest to the crosshair.
+func find_aim_target() -> Node3D:
+	var origin = get_view_transform().origin
+	var dir = get_aim_direction()
+	var best: Node3D = null
+	var best_error = INF
+	for s in get_tree().get_nodes_in_group("swarm"):
+		var to_unit = s.global_position - origin
+		var dist = to_unit.length()
+		if dist > CANNON_RANGE or to_unit.dot(dir) <= CHASE_OFFSET.z:
+			continue
+		var error = to_unit.angle_to(dir) - atan(s.hit_radius() / dist)
+		if error < AIM_ASSIST and error < best_error:
+			best = s
+			best_error = error
+	return best
+
+func get_shake() -> float:
+	return _shake
+
+## Cargo unloads by itself near a station.
+func _auto_unload(delta: float) -> void:
+	_unload_timer -= delta
+	if _unload_timer <= 0.0 and get_cargo_total() > 0 and not _mining_active and can_deposit():
+		_unload_timer = 0.5
+		_deposit_cargo()
 
 func _add_to_cargo(collected: Dictionary) -> void:
 	var total = 0
@@ -270,58 +371,88 @@ func _add_to_cargo(collected: Dictionary) -> void:
 		_cargo[rtype] = _cargo.get(rtype, 0) + add
 		total += add
 
+## True when a station is close enough to unload at.
+func can_deposit() -> bool:
+	for station in get_tree().get_nodes_in_group("stations"):
+		if global_position.distance_to(station.global_position) <= DEPOSIT_RANGE:
+			return true
+	return false
+
 func _deposit_cargo() -> void:
-	var deposited = 0
+	if not can_deposit():
+		return
+	var before = get_cargo_total()
 	for rtype in _cargo:
-		var amount = _cargo[rtype]
-		if amount > 0:
-			var added = EconomyManager.add_resource(rtype, amount, "ship_deposit")
-			_cargo[rtype] -= added
-			deposited += added
+		if _cargo[rtype] > 0:
+			_cargo[rtype] -= EconomyManager.add_resource(rtype, _cargo[rtype], "ship_deposit")
+	if get_cargo_total() < before:
+		AudioManager.play("deposit")
+		cargo_unloaded.emit(before - get_cargo_total())
 
-func _update_thrusters(delta: float) -> void:
-	var main_intensity = clamp(abs(_throttle) + (0.2 if _is_boosting else 0.0), 0.0, 1.0)
-	thruster_main.amount = int(50 * main_intensity)
-	thruster_main.lifetime = 0.2 + 0.3 * main_intensity
+func take_damage(amount: float, _attacker: Node = null) -> void:
+	if not is_alive() or _intro_locked:
+		return
+	_since_hit = 0.0
+	_shake = 1.0
+	AudioManager.play("hurt")
+	var absorbed = minf(_shield, amount)
+	_shield -= absorbed
+	_hull = maxf(_hull - (amount - absorbed), 0.0)
+	damaged.emit()
+	if _hull <= 0.0:
+		_die()
 
-	var mat = thruster_main.process_material as ParticleProcessMaterial
-	if mat:
-		mat.initial_velocity_min = 3.0 + 5.0 * main_intensity
-		mat.initial_velocity_max = 6.0 + 10.0 * main_intensity
-		var color_scale = 1.0 if not _is_boosting else 1.8
-		mat.scale_min = 0.1 * color_scale
-		mat.scale_max = 0.3 * color_scale
+func is_alive() -> bool:
+	return _respawn_timer <= 0.0 and _hull > 0.0
+
+func _die() -> void:
+	Effects.explosion(get_parent(), global_position, 10.0)
+	AudioManager.play("explosion")
+	AudioManager.set_loop("engine", 0.0)
+	AudioManager.set_loop("beam", 0.0)
+	_cancel_build()
+	if _build_menu and _build_menu.menu_active:
+		_build_menu.hide_menu()
+	_respawn_timer = respawn_time
+	_velocity = Vector3.ZERO
+	for rtype in _cargo:
+		_cargo[rtype] = 0
+	mining_beam.visible = false
+	visible = false
+	hull_destroyed.emit()
+
+func _respawn() -> void:
+	_respawn_timer = 0.0
+	_hull = max_hull
+	_shield = max_shield
+	_boost = 100.0
+	var stations = get_tree().get_nodes_in_group("stations")
+	if stations.size() > 0:
+		global_position = stations[0].global_position + Vector3(0, 6, 30)
+	visible = true
+	set_piloting(true)
+
+func get_respawn_time() -> float:
+	return maxf(_respawn_timer, 0.0)
+
+func get_hull_percent() -> float:
+	return clampf(_hull / max_hull, 0.0, 1.0)
+
+func get_shield_percent() -> float:
+	return clampf(_shield / max_shield, 0.0, 1.0)
+
+func _update_thrusters() -> void:
+	var main_intensity = clampf(maxf(_throttle, 0.0) + (0.2 if _is_boosting else 0.0), 0.0, 1.0)
+	# amount_ratio changes the flow smoothly; setting amount restarts the emitter.
+	thruster_main.amount_ratio = main_intensity
+	thruster_main.emitting = main_intensity > 0.0
+	thruster_main.speed_scale = 1.6 if _is_boosting else 1.0
+
+	AudioManager.set_loop("engine", 0.12 + 0.25 * main_intensity, 0.8 + 0.5 * main_intensity + (0.5 if _is_boosting else 0.0))
 
 	for t in [thruster_left, thruster_right]:
-		t.amount = int(15 * _lateral_intensity)
-		var tm = t.process_material as ParticleProcessMaterial
-		if tm:
-			tm.scale_min = 0.05 + 0.15 * _lateral_intensity
-
-	if engine_accent_l and engine_accent_r:
-		var mat_l = engine_accent_l.material_override as StandardMaterial3D
-		var mat_r = engine_accent_r.material_override as StandardMaterial3D
-		var glow = main_intensity * (2.0 if _is_boosting else 0.8)
-		if mat_l:
-			mat_l.emission_energy_multiplier = glow
-		if mat_r:
-			mat_r.emission_energy_multiplier = glow
-
-func _update_camera(delta: float) -> void:
-	if not spring_arm:
-		return
-	spring_arm.spring_length = lerp(spring_arm.spring_length, 12.0 if not _is_boosting else 18.0, delta * 2.0)
-
-func _update_ghost_preview() -> void:
-	if not _building_manager or not get_viewport():
-		return
-	var camera = get_viewport().get_camera_3d()
-	if not camera:
-		return
-	var screen_center = get_viewport().size * 0.5
-	var ray_origin = camera.project_ray_origin(screen_center)
-	var ray_dir = camera.project_ray_normal(screen_center)
-	_building_manager.update_ghost(ray_origin, ray_dir)
+		t.amount_ratio = clampf(_lateral_intensity, 0.0, 1.0)
+		t.emitting = _lateral_intensity > 0.0
 
 func _load_ship_model() -> void:
 	var scene = load("res://assets/quaternius/ships/Challenger.gltf") as PackedScene

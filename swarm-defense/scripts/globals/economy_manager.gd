@@ -12,10 +12,22 @@ signal resource_depleted(resource_type: String)
 signal resource_deposited(resource_type: String, amount: int)
 
 func _ready() -> void:
+    reset()
+
+## Autoloads outlive the world scene, so each new game has to start clean.
+func reset(starting: Dictionary = {}) -> void:
     _resources["metal"] = ResourceEntry.new()
     _resources["crystal"] = ResourceEntry.new()
     _resources["power"] = ResourceEntry.new()
     _resources["food"] = ResourceEntry.new()
+    for type in starting:
+        add_resource(type, starting[type])
+
+func can_afford(costs: Dictionary) -> bool:
+    for type in costs:
+        if get_amount(type) < costs[type]:
+            return false
+    return true
 
 func add_resource(type: String, amount: int, source: String = "") -> int:
     if not _resources.has(type):

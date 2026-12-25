@@ -1,5 +1,19 @@
 extends Node3D
 
+const STATION_POSITION := Vector3(455, 0, 25)
+## Exactly enough for the first Solar Panel and Turret.
+const STARTING_RESOURCES := {"metal": 275, "crystal": 150}
+const FIRST_ATTACK_DELAY := 40.0
+const WAVE_BREAK := 25.0
+## Orbital periods are scaled up so planets drift instead of racing past the base.
+const ORBIT_TIME_SCALE := 60.0
+
+var home_station: Node3D = null
+var _build_menu: Node = null
+var _asteroid_field: Node = null
+var _game_over: bool = false
+var _kills: int = 0
+
 @onready var celestial_system: Node3D = $CelestialSystem
 @onready var camera_manager: Camera3D = $CameraManager
 @onready var building_manager = $Buildings
@@ -7,15 +21,20 @@ extends Node3D
 func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	GameManager.change_phase(GameManager.GamePhase.PLAYING)
+	EconomyManager.reset(STARTING_RESOURCES)
+	WaveManager.reset()
+	TimeManager.reset_time()
 	_setup_sky()
 	_setup_starfield()
 	_setup_celestial_bodies()
 	_setup_asteroid_field()
+	_setup_home_station()
+	_setup_build_menu()
 	_spawn_player()
 	_setup_hud()
-	_setup_build_menu()
 	_setup_options_panel()
 	WaveManager.wave_ended.connect(_on_wave_ended)
+	WaveManager.all_waves_complete.connect(_on_all_waves_complete)
 
 func _setup_sky() -> void:
 	var we = $WorldEnvironment
@@ -36,21 +55,30 @@ func _setup_sky() -> void:
 
 func _setup_asteroid_field() -> void:
 	var AsteroidFieldScript = load("res://scripts/systems/asteroid_field.gd")
-	var field = AsteroidFieldScript.new()
+	_asteroid_field = AsteroidFieldScript.new()
+	var field = _asteroid_field
 	field.name = "AsteroidField"
+	field.cluster_center = STATION_POSITION
 	celestial_system.add_child(field)
+
+func _setup_home_station() -> void:
+	var scene = preload("res://scenes/buildings/v1_station.tscn")
+	home_station = building_manager.place_building(scene, STATION_POSITION, 0.0, true)
+	home_station.add_to_group("home_station")
+	home_station.building_destroyed.connect(_on_home_station_destroyed)
 
 func _setup_hud() -> void:
 	var hud = preload("res://scenes/ui/ship_hud.tscn").instantiate()
 	add_child(hud)
 
 func _setup_build_menu() -> void:
-	var menu = preload("res://scenes/ui/build_menu.tscn").instantiate()
-	add_child(menu)
+	_build_menu = preload("res://scenes/ui/build_menu.tscn").instantiate()
+	add_child(_build_menu)
 
 func _setup_starfield() -> void:
 	var mm = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
 	mm.instance_count = 4000
 	mm.mesh = SphereMesh.new()
 	mm.mesh.radius = 0.15
@@ -64,8 +92,6 @@ func _setup_starfield() -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mm.mesh.surface_set_material(0, mat)
 
-	var colors = PackedColorArray()
-	colors.resize(mm.instance_count)
 	for i in range(mm.instance_count):
 		var t = Transform3D.IDENTITY
 		var theta = randf() * TAU
@@ -83,8 +109,7 @@ func _setup_starfield() -> void:
 		var color = Color(color_v, color_v, 1.0)
 		if randf() > 0.7:
 			color = Color(color_v, color_v * 0.8, color_v * 0.6)
-		colors[i] = color
-	mm.color_array = colors
+		mm.set_instance_color(i, color)
 
 	var mmi = MultiMeshInstance3D.new()
 	mmi.multimesh = mm
@@ -141,14 +166,14 @@ func _setup_celestial_bodies() -> void:
 		planet.name = data["name"]
 		planet.body_name = data["name"]
 		planet.semi_major_axis = data["axis"]
-		planet.orbital_period = data["period"]
+		planet.orbital_period = data["period"] * ORBIT_TIME_SCALE
 		planet.body_radius = data["radius"]
 		planet.planet_type = data["type"]
 		planet.texture_seed = data["seed"]
 		planet.noise_frequency = data["freq"]
 		planet.eccentricity = data["ecc"]
 		planet.inclination = data["incl"]
-		planet.rotation_period = data["rot"]
+		planet.rotation_period = data["rot"] * ORBIT_TIME_SCALE
 		planet.color = data["color"]
 		planet.show_orbit_trail = true
 		if data.get("clouds", false):
@@ -163,7 +188,7 @@ func _setup_celestial_bodies() -> void:
 		moon.name = "Moon"
 		moon.body_name = "Moon"
 		moon.semi_major_axis = 18.0
-		moon.orbital_period = 6.0
+		moon.orbital_period = 6.0 * ORBIT_TIME_SCALE
 		moon.body_radius = 2.0
 		moon.planet_type = 4
 		moon.texture_seed = 999
@@ -177,8 +202,9 @@ func _setup_celestial_bodies() -> void:
 
 func _spawn_player() -> void:
 	var ship = preload("res://scenes/ships/player_ship.tscn").instantiate() as Node3D
-	ship.global_position = Vector3(412, 0, 0)
 	$PlayerShips.add_child(ship)
+	ship.connect_to_world(building_manager, _build_menu, _asteroid_field)
+	ship.global_position = STATION_POSITION + Vector3(0, 6, 30)
 	# Camera framing is handled by the intro sequence — don't force zoom here.
 	if camera_manager and camera_manager.has_method("follow_target"):
 		camera_manager.follow_target(ship.global_position)
@@ -191,53 +217,68 @@ func _start_intro(ship: Node3D) -> void:
 	intro.begin(self, ship)
 
 func _on_intro_finished() -> void:
-	_spawn_swarm_patrol()
+	_start_wave_after(FIRST_ATTACK_DELAY)
 
-func _spawn_swarm_patrol() -> void:
-	var count = 4 + randi() % 3
-	for i in range(count):
-		_spawn_swarm_unit(100.0 + randf() * 80.0, 8.0 + randf() * 6.0)
+func _process(delta: float) -> void:
+	if _game_over or WaveManager.countdown <= 0.0:
+		return
+	WaveManager.countdown -= delta
+	if WaveManager.countdown <= 0.0:
+		_start_next_wave()
 
-func _spawn_swarm_unit(dist: float, spd: float) -> void:
-	var s = load("res://scripts/systems/swarm_unit.gd").new()
-	var angle = randf() * TAU
-	s.global_position = Vector3(380 + cos(angle) * dist, (randf() - 0.5) * 30.0, sin(angle) * dist)
-	s.speed = spd
-	add_child(s)
-	WaveManager.on_enemy_spawned()
-	s.killed.connect(_on_swarm_killed)
-
-func _on_swarm_killed(_unit: Node) -> void:
-	WaveManager.on_enemy_killed()
-	if WaveManager.enemies_alive <= 0 and not WaveManager.wave_active and WaveManager.wave_number == 0:
-		_on_patrol_cleared()
+func _start_wave_after(seconds: float) -> void:
+	WaveManager.countdown = seconds
 
 func _start_next_wave() -> void:
-	if WaveManager.wave_active:
+	if WaveManager.wave_active or _game_over:
 		return
 	WaveManager.start_next_wave()
 	var config = WaveManager.get_wave_config()
-	var count = config.get("count", 5)
-	var spawn_interval = config.get("spawn_interval", 1.5)
-	_spawn_wave_units(count, spawn_interval)
+	# The whole wave comes from one side, so there is a front to defend.
+	var heading = randf() * TAU
+	for i in range(config["count"]):
+		if i > 0:
+			await get_tree().create_timer(config["spawn_interval"], false).timeout
+		if _game_over:
+			return
+		_spawn_swarm_unit(config["types"].pick_random(), heading + randf_range(-0.4, 0.4))
 
-func _spawn_wave_units(count: int, interval: float) -> void:
-	for i in range(count):
-		var dist = 150.0 + randf() * 100.0
-		var spd = 10.0 + float(WaveManager.wave_number) * 2.0
-		_spawn_swarm_unit(dist, spd)
-		if i < count - 1:
-			await get_tree().create_timer(interval).timeout
+func _spawn_swarm_unit(type: String, angle: float) -> void:
+	var unit = load("res://scripts/systems/swarm_unit.gd").new()
+	unit.setup_type(type, 12.0 + WaveManager.wave_number * 2.0)
+	unit.killed.connect(_on_swarm_killed)
+	$SwarmUnits.add_child(unit)
+	var dist = randf_range(200.0, 260.0)
+	unit.global_position = STATION_POSITION + Vector3(cos(angle) * dist, randf_range(-15.0, 15.0), sin(angle) * dist)
+	WaveManager.on_enemy_spawned()
+
+func _on_swarm_killed(_unit: Node) -> void:
+	_kills += 1
+	WaveManager.on_enemy_killed()
 
 func _setup_options_panel() -> void:
 	var opts = preload("res://scenes/ui/options_panel.tscn").instantiate()
 	add_child(opts)
 
-func _on_patrol_cleared() -> void:
-	await get_tree().create_timer(3.0).timeout
-	_start_next_wave()
-
 func _on_wave_ended(_wave: int) -> void:
 	if WaveManager.wave_number < WaveManager.waves_before_victory:
-		await get_tree().create_timer(5.0).timeout
-		_start_next_wave()
+		_start_wave_after(WAVE_BREAK)
+
+func _on_all_waves_complete() -> void:
+	_end_game(true)
+
+func _on_home_station_destroyed(_building) -> void:
+	_end_game(false)
+
+func _end_game(victory: bool) -> void:
+	if _game_over:
+		return
+	_game_over = true
+	WaveManager.countdown = 0.0
+	GameManager.change_phase(GameManager.GamePhase.VICTORY if victory else GameManager.GamePhase.DEFEAT)
+	# Let the last explosion play before the screen comes up.
+	await get_tree().create_timer(1.5, false).timeout
+	var screen = load("res://scripts/ui/game_over.gd").new()
+	screen.setup(victory, "Wave %d of %d   -   %d swarm destroyed" % [WaveManager.wave_number, WaveManager.waves_before_victory, _kills])
+	add_child(screen)
+	get_tree().paused = true

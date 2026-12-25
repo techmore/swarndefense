@@ -13,6 +13,14 @@ const ASTEROID_COUNT := 300
 const BELT_INNER := 600.0
 const BELT_OUTER := 950.0
 const BELT_HEIGHT := 60.0
+## A denser patch close to the home station, so mining is possible from the start.
+const CLUSTER_COUNT := 45
+const CLUSTER_INNER := 45.0
+const CLUSTER_OUTER := 140.0
+const CLUSTER_HEIGHT := 22.0
+
+## Set before adding the field to the tree.
+var cluster_center: Vector3 = Vector3(455, 0, 25)
 
 var _asteroids: Array[AsteroidData] = []
 var _multi_mesh: MultiMesh
@@ -29,7 +37,7 @@ func _generate_field() -> void:
 	base_mesh.radial_segments = 5
 
 	var mat = StandardMaterial3D.new()
-	mat.albedo_color = Color(0.35, 0.30, 0.25)
+	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.9
 	mat.metallic = 0.1
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -37,37 +45,39 @@ func _generate_field() -> void:
 
 	_multi_mesh = MultiMesh.new()
 	_multi_mesh.transform_format = MultiMesh.TRANSFORM_3D
+	_multi_mesh.use_colors = true
 	_multi_mesh.mesh = base_mesh
-	_multi_mesh.instance_count = ASTEROID_COUNT
+	_multi_mesh.instance_count = ASTEROID_COUNT + CLUSTER_COUNT
 
 	var rng = RandomNumberGenerator.new()
 	rng.seed = 42
 
-	for i in range(ASTEROID_COUNT):
+	for i in range(ASTEROID_COUNT + CLUSTER_COUNT):
 		var data = AsteroidData.new()
 		data.instance_idx = i
 
+		var in_cluster = i >= ASTEROID_COUNT
 		var angle = rng.randf_range(0.0, TAU)
-		var dist = rng.randf_range(BELT_INNER, BELT_OUTER)
-		var height = rng.randf_range(-BELT_HEIGHT, BELT_HEIGHT)
-		data.position = Vector3(
+		var dist = rng.randf_range(CLUSTER_INNER, CLUSTER_OUTER) if in_cluster else rng.randf_range(BELT_INNER, BELT_OUTER)
+		var half_height = CLUSTER_HEIGHT if in_cluster else BELT_HEIGHT
+		var height = rng.randf_range(-half_height, half_height)
+		data.position = (cluster_center if in_cluster else Vector3.ZERO) + Vector3(
 			dist * cos(angle),
 			height,
 			dist * sin(angle)
 		)
 
-		data.scale = rng.randf_range(0.5, 3.0)
+		data.scale = rng.randf_range(2.0, 5.0)
 		data.max_resources = int(rng.randf_range(20, 100))
 		data.resources = {
 			"metal": int(data.max_resources * rng.randf_range(0.4, 1.0)),
 			"crystal": int(data.max_resources * rng.randf_range(0.0, 0.4)),
 		}
 
-		var t = Transform3D.IDENTITY
-		t.origin = data.position
-		t = t.scaled(Vector3.ONE * data.scale)
-		t = t.rotated(Vector3.RIGHT, rng.randf_range(0.0, TAU))
-		t = t.rotated(Vector3.UP, rng.randf_range(0.0, TAU))
+		# Rotate and scale the basis only: doing it to the whole transform would
+		# also move the rock away from data.position, where mining looks for it.
+		var basis_rot = Basis.from_euler(Vector3(rng.randf_range(0.0, TAU), rng.randf_range(0.0, TAU), 0.0))
+		var t = Transform3D(basis_rot.scaled(Vector3.ONE * data.scale), data.position)
 		_multi_mesh.set_instance_transform(i, t)
 
 		var color_variation = Color(
@@ -75,7 +85,6 @@ func _generate_field() -> void:
 			rng.randf_range(0.25, 0.4),
 			rng.randf_range(0.15, 0.3)
 		)
-		var cdata = PackedColorArray([color_variation])
 		_multi_mesh.set_instance_color(i, color_variation)
 
 		_asteroids.append(data)
@@ -83,6 +92,30 @@ func _generate_field() -> void:
 	_mesh_instance = MultiMeshInstance3D.new()
 	_mesh_instance.multimesh = _multi_mesh
 	add_child(_mesh_instance)
+
+## Where a ray first touches an asteroid, as {"position", "distance"}, or {} on a miss.
+func raycast(global_origin: Vector3, direction: Vector3, max_range: float) -> Dictionary:
+	var origin = to_local(global_origin)
+	var dir = (global_basis.inverse() * direction).normalized()
+	var best = max_range
+	var found = false
+	for a in _asteroids:
+		if a.depleted:
+			continue
+		var along = (a.position - origin).dot(dir)
+		if along <= 0.0 or along - a.scale > best:
+			continue
+		var miss_sq = (origin + dir * along).distance_squared_to(a.position)
+		var radius_sq = a.scale * a.scale
+		if miss_sq > radius_sq:
+			continue
+		var d = maxf(along - sqrt(radius_sq - miss_sq), 0.0)
+		if d < best:
+			best = d
+			found = true
+	if not found:
+		return {}
+	return {"position": to_global(origin + dir * best), "distance": best}
 
 func mine_asteroid(global_hit: Vector3, damage: int = 1) -> Dictionary:
 	var collected = {}

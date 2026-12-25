@@ -156,6 +156,8 @@ func _setup_atmosphere() -> void:
 func _setup_orbit_trail() -> void:
 	_orbit_trail = MeshInstance3D.new()
 	_orbit_trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The trail marks the whole orbit, so it must not move or spin with the planet.
+	_orbit_trail.top_level = true
 	add_child(_orbit_trail)
 	_rebuild_orbit_trail()
 
@@ -168,12 +170,17 @@ func _rebuild_orbit_trail() -> void:
 
 	var st = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_LINE_STRIP)
-	var trail_color = Color(body_name.hash(), 0.4, 0.6, 0.3)
+	var trail_color = Color.from_hsv(fmod(absf(body_name.hash()) * 0.001, 1.0), 0.4, 0.5, 0.35)
 	for p in points:
 		st.set_color(trail_color)
 		st.set_uv(Vector2.ZERO)
 		st.add_vertex(p)
 	_orbit_trail.mesh = st.commit()
+	var mat = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_orbit_trail.material_override = mat
 
 func _process(delta: float) -> void:
 	if TimeManager:

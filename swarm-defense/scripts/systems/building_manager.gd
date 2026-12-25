@@ -1,5 +1,7 @@
 extends Node
 
+const MAX_BUILD_DISTANCE := 120.0
+
 var _buildings: Array = []
 
 signal building_placed(building: Node)
@@ -23,24 +25,33 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_recalculate_power(delta)
 
-func place_building(scene: PackedScene, position: Vector3, rotation_y: float):
+func place_building(scene: PackedScene, position: Vector3, rotation_y: float, free: bool = false):
 	var building = scene.instantiate()
 	if not building:
 		return null
 
-	for rtype in building.resource_costs:
-		if EconomyManager.get_amount(rtype) < building.resource_costs[rtype]:
-			return null
-		EconomyManager.spend_resource(rtype, building.resource_costs[rtype])
-
+	# Buildings set their real cost in _ready(), so add to the tree before checking it.
 	add_child(building)
+	if not free:
+		if not EconomyManager.can_afford(building.resource_costs):
+			building.free()
+			return null
+		for rtype in building.resource_costs:
+			EconomyManager.spend_resource(rtype, building.resource_costs[rtype])
+
 	building.global_position = position
 	building.rotation.y = rotation_y
 	building.is_placed = true
+	building.building_destroyed.connect(_on_building_destroyed)
 	_buildings.append(building)
 	building_placed.emit(building)
-	building_built.emit(building.building_name)
+	if not free:
+		building_built.emit(building.building_name)
 	return building
+
+func _on_building_destroyed(building) -> void:
+	_buildings.erase(building)
+	building_destroyed.emit(building)
 
 func remove_building(building) -> void:
 	if building in _buildings:
@@ -65,7 +76,9 @@ func _recalculate_power(delta: float) -> void:
 			bat_stored += b.stored_power
 			bat_cap += b.power_storage
 
-	var net = gen - con
+	power_surplus = gen - con
+	# Generation is per second; batteries hold energy, so scale by the frame time.
+	var net = power_surplus * delta
 
 	if net > 0 and bat_cap > 0:
 		for b in _buildings:
@@ -86,7 +99,6 @@ func _recalculate_power(delta: float) -> void:
 	total_consumption = con
 	battery_stored = bat_stored
 	battery_capacity = bat_cap
-	power_surplus = net
 
 func has_power_for(building_type: String) -> bool:
 	if building_type in ["Solar Panel", "SolarPanel", "Battery"]:
@@ -121,9 +133,9 @@ func enter_build_mode(scene: PackedScene) -> void:
 		return
 
 	_ghost = instance
+	_ghost.is_ghost = true
 	add_child(_ghost)
-	for child in _ghost.find_children("*", "CollisionShape3D"):
-		child.queue_free()
+	_ghost.set_process(false)
 	make_ghost_materials(_ghost)
 	_ghost.visible = false
 
@@ -138,7 +150,7 @@ func update_ghost(from_position: Vector3, from_direction: Vector3) -> void:
 	if not _build_mode or not _ghost:
 		return
 
-	var place_pos = from_position + from_direction * 60.0
+	var place_pos = _aim_on_build_plane(from_position, from_direction)
 	var snap_pos = _find_snap_position(place_pos)
 	var snap_rot = _find_snap_rotation(snap_pos)
 
@@ -149,20 +161,30 @@ func update_ghost(from_position: Vector3, from_direction: Vector3) -> void:
 	var valid = _validate_placement(_ghost)
 	_set_ghost_color(valid)
 
-func confirm_placement() -> void:
+## Returns true once the building is placed; stays in build mode otherwise.
+func confirm_placement() -> bool:
 	if not _build_mode or not _ghost or not _pending_scene:
-		return
+		return false
 
 	if not _validate_placement(_ghost):
-		return
+		return false
 
 	place_building(_pending_scene, _ghost.global_position, _ghost.rotation.y)
 	exit_build_mode()
+	return true
+
+## Bases are built on the flat plane of the solar system. Aim at it when it is
+## in reach, otherwise put the building on the plane straight ahead.
+func _aim_on_build_plane(origin: Vector3, direction: Vector3) -> Vector3:
+	var hit = Plane(Vector3.UP, 0.0).intersects_ray(origin, direction)
+	if hit != null and origin.distance_to(hit) <= MAX_BUILD_DISTANCE:
+		return hit
+	var ahead = origin + direction * 60.0
+	return Vector3(ahead.x, 0.0, ahead.z)
 
 func _validate_placement(building) -> bool:
-	for rtype in building.resource_costs:
-		if EconomyManager.get_amount(rtype) < building.resource_costs[rtype]:
-			return false
+	if not EconomyManager.can_afford(building.resource_costs):
+		return false
 
 	for b in _buildings:
 		if not b.is_queued_for_deletion() and b.global_position.distance_to(building.global_position) < 2.0:
@@ -205,22 +227,18 @@ func _find_snap_rotation(pos: Vector3) -> float:
 	return 0.0
 
 func make_ghost_materials(building) -> void:
-	for child in building.find_children("*", "MeshInstance3D"):
-		var mi = child as MeshInstance3D
-		if mi and mi.mesh:
-			var mat = mi.mesh.surface_get_material(0)
-			if mat:
-				var ghost_mat = mat.duplicate()
-				ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-				ghost_mat.albedo_color.a = 0.4
-				ghost_mat.distance_fade_enabled = false
-				mi.material_override = ghost_mat
+	var ghost_mat = StandardMaterial3D.new()
+	ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ghost_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	# owned = false, because the models are added from code and have no owner.
+	for child in building.find_children("*", "MeshInstance3D", true, false):
+		child.material_override = ghost_mat
 
 func _set_ghost_color(valid: bool) -> void:
 	if not _ghost:
 		return
 	var color = Color(0.0, 1.0, 0.0, 0.3) if valid else Color(1.0, 0.0, 0.0, 0.3)
-	for child in _ghost.find_children("*", "MeshInstance3D"):
+	for child in _ghost.find_children("*", "MeshInstance3D", true, false):
 		var mi = child as MeshInstance3D
 		if mi and mi.material_override:
 			mi.material_override.albedo_color = color

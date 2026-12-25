@@ -29,6 +29,8 @@ DebugConsole="*res://scripts/globals/debug_console.gd"
 
 [display]
 
+window/size/viewport_width=1600
+window/size/viewport_height=900
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
@@ -121,3 +123,4 @@ center_camera={
 [rendering]
 
 rendering_device/driver.windows="d3d12"
+anti_aliasing/quality/msaa_3d=2

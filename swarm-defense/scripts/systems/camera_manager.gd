@@ -9,6 +9,9 @@ var target_position: Vector3 = Vector3(400, 0, 0)
 var zoom_distance: float = 500.0
 var _rotation_h: float = -0.3
 var _rotation_v: float = -0.5
+## 0 = free overview orbit, 1 = behind the ship.
+var _chase_blend: float = 0.0
+var _orbit_position: Vector3 = Vector3.ZERO
 
 @export var system_distance: float = 1500.0
 @export var planetary_distance: float = 100.0
@@ -21,10 +24,12 @@ var _rotation_v: float = -0.5
 
 func _ready() -> void:
 	make_current()
+	far = 12000.0
 	var ships = get_tree().get_nodes_in_group("player_ship")
 	if ships.size() > 0:
 		_follow_target = ships[0].global_position
 		target_position = _follow_target
+	_orbit_position = target_position + Vector3(0, zoom_distance * 0.5, zoom_distance)
 
 # ── Input ──────────────────────────────────────────────
 
@@ -34,10 +39,10 @@ func _input(event: InputEvent) -> void:
 		_rotation_v -= event.relative.y * rotate_speed
 		_rotation_v = clamp(_rotation_v, -PI * 0.45, PI * 0.05)
 
-	if event.is_action("zoom_in"):
+	if event.is_action_pressed("zoom_in"):
 		zoom_distance *= (1.0 - zoom_speed)
 		_update_zoom_level()
-	if event.is_action("zoom_out"):
+	if event.is_action_pressed("zoom_out"):
 		zoom_distance *= (1.0 + zoom_speed)
 		_update_zoom_level()
 
@@ -48,23 +53,38 @@ func _input(event: InputEvent) -> void:
 # ── Frame update ────────────────────────────────────────
 
 func _physics_process(delta: float) -> void:
+	var ship = get_tree().get_first_node_in_group("player_ship")
+	var chasing = ship != null and ship.is_piloting()
 	_follow_target = _find_ship()
-	_handle_pan(delta)
+	_handle_pan(delta, chasing)
 
 	var offset = Vector3.ZERO
 	offset.x = zoom_distance * cos(_rotation_h) * cos(_rotation_v)
 	offset.z = zoom_distance * sin(_rotation_h) * cos(_rotation_v)
-	offset.y = zoom_distance * sin(_rotation_v)
+	# Negative _rotation_v looks down on the plane, so the camera goes above it.
+	offset.y = -zoom_distance * sin(_rotation_v)
 
 	var desired_pos = target_position + offset
-	global_position = global_position.lerp(desired_pos, delta * follow_smoothing)
-	look_at(target_position)
+	_orbit_position = _orbit_position.lerp(desired_pos, minf(delta * follow_smoothing, 1.0))
+	var view = Transform3D(Basis.looking_at(target_position - _orbit_position), _orbit_position)
+
+	_chase_blend = move_toward(_chase_blend, 1.0 if chasing else 0.0, delta * 2.0)
+	if _chase_blend > 0.0 and ship:
+		view = view.interpolate_with(ship.get_view_transform(), smoothstep(0.0, 1.0, _chase_blend))
+	global_transform = view
+
+	var rush = 0.0
+	if chasing:
+		rush = clampf((ship.get_ship_velocity().length() - ship.max_speed) / (ship.max_boost_speed - ship.max_speed), 0.0, 1.0)
+		var shake = ship.get_shake() * ship.get_shake() * 0.03
+		rotate_object_local(Vector3.RIGHT, randf_range(-shake, shake))
+		rotate_object_local(Vector3.UP, randf_range(-shake, shake))
+	fov = lerpf(fov, 70.0 + rush * 22.0, 1.0 - exp(-5.0 * delta))
 
 # ── Pan handling ────────────────────────────────────────
 
-func _handle_pan(delta: float) -> void:
-	var mouse_captured = Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED
-	if mouse_captured:
+func _handle_pan(delta: float, chasing: bool) -> void:
+	if chasing:
 		_pan_offset = _pan_offset.lerp(Vector3.ZERO, delta * 8.0)
 		if _pan_offset.length() < 0.1:
 			_pan_offset = Vector3.ZERO

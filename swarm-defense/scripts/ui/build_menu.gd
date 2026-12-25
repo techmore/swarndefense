@@ -8,7 +8,6 @@ var menu_active: bool = false
 signal building_selected(building_type: Dictionary)
 signal menu_closed()
 
-@onready var center: Control = $Center
 @onready var options_container: Node = $Center/Options
 
 func _ready() -> void:
@@ -36,7 +35,8 @@ func _populate_options() -> void:
 		c.queue_free()
 
 	var count = building_types.size()
-	var radius = 120.0
+	var radius = 170.0
+	var middle = get_viewport().get_visible_rect().size / 2.0
 	var angle_step = TAU / count
 	var start_angle = -PI / 2.0
 
@@ -45,11 +45,11 @@ func _populate_options() -> void:
 		var angle = start_angle + i * angle_step
 
 		var btn = Button.new()
-		btn.text = btype["name"] + "\n" + _format_costs(btype["costs"])
-		btn.size = Vector2(100, 60)
+		btn.text = "%d. %s\n" % [i + 1, btype["name"]] + _format_costs(btype["costs"])
+		btn.size = Vector2(170, 64)
 		btn.position = Vector2(
-			center.size.x / 2.0 + cos(angle) * radius - 50.0,
-			center.size.y / 2.0 + sin(angle) * radius - 30.0
+			middle.x + cos(angle) * radius * 1.15 - 85.0,
+			middle.y + sin(angle) * radius - 32.0
 		)
 
 		if not _can_afford(btype["costs"]):
@@ -86,3 +86,8 @@ func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("build_menu") or event.is_action_pressed("ui_cancel"):
 		hide_menu()
 		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		var index = event.keycode - KEY_1
+		if index >= 0 and index < building_types.size():
+			_on_option_selected(index)
+			get_viewport().set_input_as_handled()

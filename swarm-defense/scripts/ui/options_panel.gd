@@ -1,6 +1,7 @@
 extends CanvasLayer
 
 var is_open: bool = false
+var _previous_mouse_mode: int = Input.MOUSE_MODE_VISIBLE
 
 signal options_closed()
 
@@ -23,8 +24,14 @@ func toggle() -> void:
 		open()
 
 func open() -> void:
+	if is_open or get_tree().paused:
+		return
 	is_open = true
 	show()
+	_previous_mouse_mode = Input.get_mouse_mode()
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	# There is no ship to center on in the main menu.
+	center_btn.visible = get_tree().get_first_node_in_group("player_ship") != null
 	# Reflect the actual master volume instead of forcing full volume on every open.
 	var db = AudioManager.get_master_volume()
 	volume_slider.value = clamp((db + 80.0) / 80.0, 0.0, 1.0)
@@ -34,6 +41,7 @@ func close() -> void:
 	is_open = false
 	hide()
 	get_tree().paused = false
+	Input.set_mouse_mode(_previous_mouse_mode)
 	options_closed.emit()
 
 func _on_center() -> void:
@@ -49,11 +57,14 @@ func _on_resume() -> void:
 	close()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventKey and event.keycode == KEY_TAB and event.is_pressed():
+	if event is InputEventKey and event.keycode == KEY_TAB and event.is_pressed() and not event.is_echo():
 		toggle()
 		get_viewport().set_input_as_handled()
 		return
 	if not is_open:
+		if event.is_action_pressed("pause"):
+			open()
+			get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("pause") or (event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed):
 		close()

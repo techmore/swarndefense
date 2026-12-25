@@ -9,14 +9,12 @@ vec3 hash33(vec3 p) {
 	return fract(vec3(p.x * p.y, p.y * p.z, p.z * p.x));
 }
 
+// One round star in roughly 1 of 250 cells; every other cell stays dark.
 float star_field(vec3 p) {
-	vec3 id = floor(p);
-	vec3 h = hash33(id);
-	float brightness = h.x;
-	float size = h.y * h.y;
-	float star = step(0.997 - size * 0.003, 1.0);
-	float bloom = max(0.0, 1.0 - abs(size - 0.5) * 8.0) * 0.3;
-	return star * (0.3 + brightness * 0.7) + bloom * brightness;
+	vec3 h = hash33(floor(p));
+	float present = step(0.996, h.x);
+	float dist = length(fract(p) - 0.5);
+	return present * smoothstep(0.45, 0.0, dist) * (0.4 + h.y * 0.6);
 }
 
 float milky_way(vec3 dir) {
@@ -65,7 +63,7 @@ void sky() {
 		step(temp, 0.15)
 	);
 	star_color = mix(star_color, vec3(1.0, 0.7, 0.3), step(temp, 0.05));
-	col += star_color * stars * star_density * 0.3;
+	col += star_color * stars * star_density * 0.8;
 
 	col = max(col, vec3(0.001));
 

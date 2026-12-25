@@ -1,6 +1,8 @@
 class_name Building
 extends Node3D
 
+const Effects = preload("res://scripts/utils/effects.gd")
+
 @export var building_name: String = "Building"
 @export var resource_costs: Dictionary = {"metal": 50}
 @export var power_consumption: float = 0.0
@@ -10,21 +12,33 @@ extends Node3D
 
 var health: float
 var is_placed: bool = false
+## True for the see-through placement preview, which must not act as a building.
+var is_ghost: bool = false
 
 signal building_destroyed(building: Building)
 
 func _ready() -> void:
 	health = max_health
-	add_to_group("buildings")
+	if not is_ghost:
+		add_to_group("buildings")
 
 func take_damage(amount: float, attacker: Node = null) -> void:
+	if health <= 0.0:
+		return
 	health = max(health - amount, 0.0)
 	if health <= 0.0:
 		destroy()
 
 func destroy() -> void:
+	Effects.explosion(get_parent(), global_position, 12.0)
+	AudioManager.play("explosion", global_position)
 	building_destroyed.emit(self)
 	queue_free()
+
+## Buildings live under the building manager, which tracks the power grid.
+func has_power() -> bool:
+	var manager = get_parent()
+	return not manager or not manager.has_method("has_power_for") or manager.has_power_for(building_name)
 
 func get_health_percent() -> float:
 	return clamp(health / max_health, 0.0, 1.0)

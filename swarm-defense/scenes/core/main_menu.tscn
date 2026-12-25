@@ -46,7 +46,7 @@ offset_bottom = 15.0
 grow_horizontal = 2
 theme_override_font_sizes/font_size = 20
 horizontal_alignment = 1
-text = "Co-op Space Survival Builder"
+text = "Hold the station. Charge the fleet. Jump."
 
 [node name="MenuButtons" type="VBoxContainer" parent="."]
 anchors_preset = 8
@@ -64,11 +64,11 @@ theme_override_constants/separation = 16
 
 [node name="HostGame" type="Button" parent="MenuButtons"]
 custom_minimum_size = Vector2(300, 50)
-text = "HOST GAME"
+text = "PLAY"
 
-[node name="JoinGame" type="Button" parent="MenuButtons"]
+[node name="PilotMode" type="Button" parent="MenuButtons"]
 custom_minimum_size = Vector2(300, 50)
-text = "JOIN GAME"
+text = "PILOT MODE (PROTOTYPE)"
 
 [node name="Settings" type="Button" parent="MenuButtons"]
 custom_minimum_size = Vector2(300, 50)

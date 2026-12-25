@@ -1,6 +1,20 @@
 class_name Extractor
 extends Building
 
+const CYCLE_SECONDS := 5.0
+const YIELD := {"metal": 10, "crystal": 5}
+
+var _cycle: float = 0.0
+
+func _process(delta: float) -> void:
+	if not is_placed or not has_power():
+		return
+	_cycle += delta
+	if _cycle >= CYCLE_SECONDS:
+		_cycle -= CYCLE_SECONDS
+		for rtype in YIELD:
+			EconomyManager.add_resource(rtype, YIELD[rtype], "extractor")
+
 func _ready() -> void:
 	building_name = "Extractor"
 	resource_costs = {"metal": 100, "crystal": 25}
@@ -18,7 +32,7 @@ func build_mesh() -> void:
 		platform.position.y = -0.2
 		add_child(platform)
 
-	var column = load_gltf_mesh("res://assets/quaternius/megakit/columns/Column_Tall.gltf", Vector3.ONE * 0.5)
+	var column = load_gltf_mesh("res://assets/quaternius/megakit/columns/Column_Round.gltf", Vector3.ONE * 0.5)
 	if column:
 		column.position.y = 0.5
 		add_child(column)

@@ -15,12 +15,6 @@ collision_mask = 0
 [node name="CollisionShape3D" type="CollisionShape3D" parent="."]
 shape = SubResource("BoxShape3D_1")
 
-[node name="MiningRay" type="RayCast3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 0.2, -0.3)
-enabled = true
-hit_from_inside = true
-collision_mask = 1
-
 [node name="MiningBeam" type="MeshInstance3D" parent="."]
 visible = false
 mesh = SubResource("BoxMesh_1")
@@ -71,7 +65,3 @@ light_energy = 0.3
 omni_range = 50.0
 
 [node name="CameraPivot" type="Node3D" parent="."]
-
-[node name="SpringArm3D" type="SpringArm3D" parent="CameraPivot"]
-spring_length = 12.0
-margin = 0.5

@@ -10,6 +10,8 @@ var _owner_group: String = ""
 
 func _ready() -> void:
 	body_entered.connect(_on_hit)
+	# Swarm units are hit through an Area3D child, not a physics body.
+	area_entered.connect(_on_area_hit)
 	var mat = StandardMaterial3D.new()
 	mat.albedo_color = Color(0.2, 0.8, 1.0)
 	mat.emission_enabled = true
@@ -41,7 +43,13 @@ func _physics_process(delta: float) -> void:
 		return
 	global_position += _direction * speed * delta
 
+func _on_area_hit(area: Area3D) -> void:
+	if area.get_parent():
+		_on_hit(area.get_parent())
+
 func _on_hit(body: Node) -> void:
+	if is_queued_for_deletion():
+		return
 	if body.is_in_group(_owner_group):
 		return
 	if body.has_method("take_damage"):
